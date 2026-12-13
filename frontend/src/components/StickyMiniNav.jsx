@@ -14,53 +14,55 @@ export default function StickyMiniNav() {
   ];
 
   useEffect(() => {
-    const handleScroll = () => {
-      const scrollY = window.scrollY;
-      setVisible(scrollY > 480);
+    const sectionIds = ['stage', 'live-checker', 'engines', 'benchmarks', 'use-in-ci', 'scanner'];
 
-      // Force "Scanner" active when scrolled to the bottom of the page
-      const isAtBottom = window.innerHeight + scrollY >= document.documentElement.scrollHeight - 50;
+    const updateActiveSection = () => {
+      const scrollY = window.scrollY;
+      const isAtBottom = window.innerHeight + scrollY >= document.documentElement.scrollHeight - 60;
       if (isAtBottom) {
         setActiveSection('scanner');
+        return;
       }
-    };
 
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
-
-  useEffect(() => {
-    const sectionIds = ['stage', 'live-checker', 'engines', 'benchmarks', 'use-in-ci', 'scanner'];
-    const elements = sectionIds.map((id) => document.getElementById(id)).filter(Boolean);
-
-    // rootMargin detects which section is nearest to the top of the viewport
-    const observer = new IntersectionObserver(
-      (entries) => {
-        // Force "Scanner" active when scrolled to the bottom of the page
-        const isAtBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 50;
-        if (isAtBottom) {
+      const scannerEl = document.getElementById('scanner');
+      if (scannerEl) {
+        const sRect = scannerEl.getBoundingClientRect();
+        // Force "Scanner" active when its content is on screen
+        if (sRect.top <= window.innerHeight * 0.45 && sRect.bottom > 100) {
           setActiveSection('scanner');
           return;
         }
+      }
 
-        const intersecting = entries.filter((e) => e.isIntersecting);
-        if (intersecting.length > 0) {
-          // Sort by proximity of element top to the top of viewport (offset by ~90px for fixed nav)
-          intersecting.sort((a, b) => {
-            const topA = a.boundingClientRect.top;
-            const topB = b.boundingClientRect.top;
-            return Math.abs(topA - 90) - Math.abs(topB - 90);
-          });
-          const targetId = intersecting[0].target.id;
-          setActiveSection(targetId === 'stage' ? 'hero' : targetId);
+      // Otherwise find the section whose top is nearest the viewport top (accounting for ~90px offset)
+      let nearestId = 'stage';
+      let minDistance = Infinity;
+
+      for (const id of sectionIds) {
+        const el = document.getElementById(id);
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          const distance = Math.abs(rect.top - 90);
+          if (distance < minDistance) {
+            minDistance = distance;
+            nearestId = id;
+          }
         }
-      },
-      { rootMargin: '-80px 0px -65% 0px', threshold: [0, 0.1, 0.25] }
-    );
+      }
 
-    elements.forEach((el) => observer.observe(el));
-    return () => observer.disconnect();
-  }, [visible]);
+      setActiveSection(nearestId === 'stage' ? 'hero' : nearestId);
+    };
+
+    const handleScroll = () => {
+      const scrollY = window.scrollY;
+      setVisible(scrollY > 480);
+      updateActiveSection();
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    updateActiveSection();
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
 
   const scrollTo = (targetId) => {
     if (targetId === 'stage') {
@@ -81,7 +83,7 @@ export default function StickyMiniNav() {
       className="fixed top-4 left-1/2 -translate-x-1/2 z-50 pointer-events-auto transition-all duration-300"
       style={{ animation: 'fadeIn 0.25s ease-out forwards' }}
     >
-      <div className="flex items-center gap-1 sm:gap-2 px-3 py-1.5 rounded-full bg-[#070B14]/95 backdrop-blur-2xl border border-[rgba(148,170,210,0.25)] shadow-[0_12px_40px_rgba(0,0,0,0.8)]">
+      <div className="flex items-center gap-1 sm:gap-2 px-3 py-1.5 rounded-full bg-[#070B14] backdrop-blur-2xl border border-[rgba(148,170,210,0.3)] shadow-[0_12px_40px_rgba(0,0,0,0.95)]">
         {/* Brand Dot */}
         <div className="w-2.5 h-2.5 rounded-full bg-[#FFB547] mx-1 hidden sm:block animate-pulse" />
 

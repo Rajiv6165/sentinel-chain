@@ -216,7 +216,9 @@ class JobStore:
             "status": "pending",
             "project_name": project_name,
             "project_id": None,
-            "created_at": now_iso
+            "created_at": now_iso,
+            "logs": [],
+            "stage": "PENDING"
         }
 
         if not is_db_enabled():
@@ -262,6 +264,25 @@ class JobStore:
                 scan.dependencies = dependencies
                 scan.ecosystem = ecosystem
                 scan.scanned_count = len(dependencies)
+
+    def append_full_scan_log(self, job_id: str, line: str, stage: Optional[str] = None):
+        now_ts = datetime.now(timezone.utc).strftime("%H:%M:%S.%f")[:-3]
+        formatted = f"[{now_ts}] {line}"
+        if not is_db_enabled():
+            if job_id in self._in_memory_full:
+                if "logs" not in self._in_memory_full[job_id]:
+                    self._in_memory_full[job_id]["logs"] = []
+                self._in_memory_full[job_id]["logs"].append(formatted)
+                if stage:
+                    self._in_memory_full[job_id]["stage"] = stage
+            return
+
+        with db_context() as session:
+            if not hasattr(self, "_scan_logs"):
+                self._scan_logs = {}
+            if job_id not in self._scan_logs:
+                self._scan_logs[job_id] = []
+            self._scan_logs[job_id].append(formatted)
 
     def complete_full_scan_job(
         self,
@@ -367,7 +388,10 @@ class JobStore:
             scan = session.query(Scan).filter(Scan.id == job_id).first()
             if not scan:
                 return None
-            return scan.to_dict()
+            data = scan.to_dict()
+            if hasattr(self, "_scan_logs") and job_id in self._scan_logs:
+                data["logs"] = self._scan_logs[job_id]
+            return data
 
     # ==========================
     # Artifact Operations

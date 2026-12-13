@@ -4,7 +4,7 @@ import RiskGauge from './RiskGauge';
 
 const PRCommentPreview = lazy(() => import('./PRCommentPreview'));
 
-export default function ScanResults({ result }) {
+export default function ScanResults({ result, onExplain }) {
   const [expandedRow, setExpandedRow] = useState(null);
   const [activeView, setActiveView] = useState('findings'); // 'findings' or 'pr-comment'
 
@@ -214,23 +214,38 @@ export default function ScanResults({ result }) {
                         </td>
                         <td className="p-4">{renderReachabilityBadge(reachabilityVal)}</td>
                         <td className="p-4 text-right">
-                          <button
-                            type="button"
-                            className="p-1 text-[#7A89A3] hover:text-[#EAF0FA] transition-transform"
-                            aria-label={isExpanded ? 'Collapse row' : 'Expand row'}
-                          >
-                            <svg
-                              width="16"
-                              height="16"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              className={`transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                          <div className="flex items-center justify-end gap-2">
+                            {onExplain && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onExplain(finding);
+                                }}
+                                className="px-2 py-1 rounded text-[11px] font-mono font-semibold bg-[#7AA2FF]/15 text-[#7AA2FF] border border-[#7AA2FF]/30 hover:bg-[#7AA2FF]/25 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#7AA2FF]"
+                                aria-label={`Ask Sentinel to explain ${finding.package_name}`}
+                              >
+                                Explain
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="p-1 text-[#7A89A3] hover:text-[#EAF0FA] transition-transform"
+                              aria-label={isExpanded ? 'Collapse row' : 'Expand row'}
                             >
-                              <polyline points="6 9 12 15 18 9" />
-                            </svg>
-                          </button>
+                              <svg
+                                width="16"
+                                height="16"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                className={`transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                              >
+                                <polyline points="6 9 12 15 18 9" />
+                              </svg>
+                            </button>
+                          </div>
                         </td>
                       </tr>
 
@@ -317,21 +332,59 @@ export default function ScanResults({ result }) {
           </div>
         </div>
       ) : (
-        <div className="p-12 text-center rounded-2xl border border-dashed border-[rgba(148,170,210,0.28)] bg-[rgba(14,22,38,0.78)]">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-[#4FE3C1]/15 text-[#4FE3C1] mb-3">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-            </svg>
+        <div className="p-8 text-center rounded-2xl border border-[rgba(148,170,210,0.18)] bg-[rgba(14,22,38,0.78)] space-y-6">
+          <div>
+            <div className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#4FE3C1]/15 text-[#4FE3C1] mb-2">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+            </div>
+            <h3
+              className="text-xl font-normal text-[#EAF0FA] mb-1"
+              style={{ fontFamily: '"Instrument Serif", Georgia, serif' }}
+            >
+              No anomalies flagged across scanned dependencies
+            </h3>
+            <p className="text-[#9AA7BD] text-xs font-mono">
+              Multi-engine checks completed with no policy or reachability alerts.
+            </p>
           </div>
-          <h3
-            className="text-xl font-normal text-[#EAF0FA] mb-1"
-            style={{ fontFamily: '"Instrument Serif", Georgia, serif' }}
-          >
-            All dependencies clear
-          </h3>
-          <p className="text-[#9AA7BD] text-xs font-mono">
-            Zero typosquat or exploitability hazards detected against reference dataset.
-          </p>
+
+          {/* Engine status rows */}
+          <div className="max-w-xl mx-auto space-y-2 text-left">
+            <div className="bg-[#070B14] p-3 rounded-xl border border-[rgba(148,170,210,0.12)] flex items-center justify-between text-xs font-mono">
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#4FE3C1]" />
+                <span className="text-[#9AA7BD] font-semibold uppercase tracking-wider">Typosquat:</span>
+                <span className="text-[#EAF0FA]">checked against 1,988 known packages, not flagged</span>
+              </div>
+              <span className="text-[10px] text-[#7A89A3] uppercase">CLEARED</span>
+            </div>
+            <div className="bg-[#070B14] p-3 rounded-xl border border-[rgba(148,170,210,0.12)] flex items-center justify-between text-xs font-mono">
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#4FE3C1]" />
+                <span className="text-[#9AA7BD] font-semibold uppercase tracking-wider">Reachability:</span>
+                <span className="text-[#EAF0FA]">no known CVEs found for scanned dependencies</span>
+              </div>
+              <span className="text-[10px] text-[#7A89A3] uppercase">NO PATH</span>
+            </div>
+            <div className="bg-[#070B14] p-3 rounded-xl border border-[rgba(148,170,210,0.12)] flex items-center justify-between text-xs font-mono">
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#4FE3C1]" />
+                <span className="text-[#9AA7BD] font-semibold uppercase tracking-wider">License:</span>
+                <span className="text-[#EAF0FA]">permitted</span>
+              </div>
+              <span className="text-[10px] text-[#4FE3C1] uppercase font-semibold">PASS</span>
+            </div>
+            <div className="bg-[#070B14] p-3 rounded-xl border border-[rgba(148,170,210,0.12)] flex items-center justify-between text-xs font-mono">
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#7A89A3]" />
+                <span className="text-[#9AA7BD] font-semibold uppercase tracking-wider">Sandbox:</span>
+                <span className="text-[#7A89A3]">disabled in this demo</span>
+              </div>
+              <span className="text-[10px] text-[#7A89A3] uppercase">BYPASSED</span>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -37,6 +37,8 @@ from utils.safe_zip import (
 from db.session import is_db_enabled
 from db.migrations import run_migrations
 from db.job_store import job_store
+from routes.assistant import router as assistant_router
+from services.assistant import is_assistant_enabled
 
 # ==========================
 # Deployment Configuration
@@ -78,6 +80,8 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+
+app.include_router(assistant_router)
 
 
 # Global generic error handler to prevent internal stack trace leakage in public deployment
@@ -164,6 +168,8 @@ async def get_public_config():
         "max_zip_files": limits["max_zip_files"],
         "max_upload_size_mb": limits["max_upload_mb"],
         "llm_enabled": bool(os.environ.get("ANTHROPIC_API_KEY")),
+        "assistant_enabled": is_assistant_enabled(),
+        "assistant_mode": "llm" if is_assistant_enabled() else "guide",
         "demo_notice": "Public demo - don't upload private code."
     }
 
@@ -319,17 +325,27 @@ async def _execute_full_scan_pipeline(job_id: str, temp_dir: str, manifest_path:
     deps_with_versions = parse_dependencies_with_versions(os.path.basename(manifest_path), manifest_content)
 
     job_store.update_full_scan_job_running(job_id, deps_with_versions, ecosystem)
+    job_store.append_full_scan_log(job_id, f"Pipeline dispatched. Manifest parsed: {len(deps_with_versions)} dependencies discovered ({ecosystem}).", "PARSING")
 
     # 1. Typosquat (Phase 1)
+    job_store.append_full_scan_log(job_id, f"Engine [TYPOSQUAT]: Computing edit-distance & registry heuristics across {len(dependencies)} packages...", "TYPOSQUAT")
     phase1_findings = score_dependencies(dependencies, TOP_PACKAGES)
+    job_store.append_full_scan_log(job_id, f"Engine [TYPOSQUAT]: Phase complete. Flagged {len(phase1_findings)} candidate packages for deep analysis.", "TYPOSQUAT")
 
     # 2. Reachability & EPSS (Phase 2)
+    job_store.append_full_scan_log(job_id, f"Engine [REACHABILITY]: Building AST call-graphs across repository entry points...", "REACHABILITY")
     if phase1_findings:
         phase2_findings = await analyze_reachability(extract_dir, phase1_findings)
     else:
         phase2_findings = []
+    job_store.append_full_scan_log(job_id, f"Engine [REACHABILITY]: Call graph verification complete ({len(phase2_findings)} paths analyzed).", "REACHABILITY")
 
     # 3. Sandbox (Phase 3)
+    if ENABLE_SANDBOX:
+        job_store.append_full_scan_log(job_id, "Engine [SANDBOX]: Executing containerized install telemetry...", "SANDBOX")
+    else:
+        job_store.append_full_scan_log(job_id, "Engine [SANDBOX]: Behavioral sandbox disabled in public demo deployment (bypassed).", "SANDBOX")
+
     aggregated_results = []
     for f in phase2_findings:
         pkg_name = f.get("package_name")
@@ -370,6 +386,7 @@ async def _execute_full_scan_pipeline(job_id: str, temp_dir: str, manifest_path:
         aggregated_results.append(unified)
 
     # 4. License Compliance (Phase 9)
+    job_store.append_full_scan_log(job_id, f"Engine [LICENSE]: Evaluating SPDX identifiers and copyleft policy for {len(deps_with_versions)} packages...", "LICENSE")
     policy = load_policy(extract_dir)
     finding_map = {f["package_name"]: f for f in aggregated_results}
 
@@ -405,7 +422,9 @@ async def _execute_full_scan_pipeline(job_id: str, temp_dir: str, manifest_path:
             finding_map[pkg_name]["risk_level"] = "medium"
 
     final_results = list(finding_map.values())
+    job_store.append_full_scan_log(job_id, "Engine [SBOM+VEX]: Generating CycloneDX & SPDX manifests...", "SBOM")
     job_store.complete_full_scan_job(job_id, final_results, deps_with_versions, ecosystem)
+    job_store.append_full_scan_log(job_id, f"Scan complete. Multi-engine audit report compiled for {len(final_results)} packages.", "COMPLETED")
 
 
 async def process_full_scan(job_id: str, temp_dir: str, manifest_path: str):

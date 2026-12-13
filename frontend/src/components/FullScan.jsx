@@ -99,9 +99,7 @@ export default function FullScan({ onScanResult, setLoading, apiConfig, external
       setJobId(data.job_id);
       setTerminalLogs((prev) => [
         ...prev,
-        `[00:01.100] Pipeline job dispatched: ${data.job_id}`,
-        `[00:01.250] Engine [TYPOSQUAT]: Computing edit-distance & registry metadata...`,
-        `[00:02.100] Engine [REACHABILITY]: Building AST call-graphs across entrypoints...`,
+        `[INIT] Pipeline job dispatched: ${data.job_id} (Status: ${data.status || 'pending'})`
       ]);
     } catch (err) {
       setError(err.message || 'Failed to start full scan');
@@ -113,31 +111,26 @@ export default function FullScan({ onScanResult, setLoading, apiConfig, external
   useEffect(() => {
     if (!jobId) return;
 
-    let tick = 2;
     const interval = setInterval(async () => {
-      tick += 2;
       try {
         const res = await fetch(`${API_BASE_URL}/api/full-scan/${jobId}`);
         const data = await res.json();
 
-        setTerminalLogs((prev) => {
-          const next = [...prev];
-          if (tick === 4) {
-            next.push(`[00:04.050] Engine [LICENSE]: Evaluating SPDX identifiers and copyleft policy...`);
-          } else if (tick === 6) {
-            next.push(`[00:06.120] Engine [SBOM+VEX]: Generating CycloneDX & SPDX manifests...`);
-          } else if (tick >= 8 && data.status !== 'completed' && data.status !== 'failed') {
-            next.push(`[00:${tick.toString().padStart(2, '0')}.000] Aggregating multi-engine verdict...`);
-          }
-          return next;
-        });
+        // Dynamically drive terminal lines from real job status updates
+        if (Array.isArray(data.logs) && data.logs.length > 0) {
+          setTerminalLogs((prev) => {
+            const clientInitial = prev.slice(0, 3);
+            const serverLines = data.logs;
+            return [...clientInitial, ...serverLines];
+          });
+        }
 
         if (data.status === 'completed') {
           clearInterval(interval);
           setLoading(false);
           setTerminalLogs((prev) => [
             ...prev,
-            `[00:${tick.toString().padStart(2, '0')}.850] Scan complete. Rendering audit report.`,
+            `[DONE] Pipeline execution completed. Rendering comprehensive audit report.`
           ]);
           onScanResult({ results: data.result, jobId, projectName: projectName.trim() });
         } else if (data.status === 'failed') {
@@ -146,7 +139,7 @@ export default function FullScan({ onScanResult, setLoading, apiConfig, external
           setError(data.error || 'Scan failed');
           setTerminalLogs((prev) => [
             ...prev,
-            `[ERR] Pipeline failed: ${data.error || 'Unknown failure'}`,
+            `[ERR] Pipeline failed: ${data.error || 'Unknown failure'}`
           ]);
         }
       } catch (_err) {
@@ -154,7 +147,7 @@ export default function FullScan({ onScanResult, setLoading, apiConfig, external
         setLoading(false);
         setError('Failed to poll status');
       }
-    }, 2000);
+    }, 1500);
 
     return () => clearInterval(interval);
   }, [jobId]);

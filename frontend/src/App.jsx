@@ -11,6 +11,7 @@ import LivePackageChecker from './components/LivePackageChecker';
 import UseInCI from './components/UseInCI';
 import StickyMiniNav from './components/StickyMiniNav';
 import FadeInSection from './components/FadeInSection';
+import SentinelAssistant from './components/SentinelAssistant';
 import { API_BASE_URL, extractErrorMessage } from './config';
 import sampleReportData from './data/sampleReport.json';
 
@@ -34,12 +35,50 @@ function App() {
 
   const [isSampleData, setIsSampleData] = useState(false);
 
+  // Sentinel Assistant state
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantPrefill, setAssistantPrefill] = useState('');
+
+  const handleExplainFinding = (finding) => {
+    const pkgName = finding?.package_name || 'this package';
+    const isReachable =
+      finding?.reachability === 'REACHABLE' ||
+      finding?.cves?.some((c) => (c.reachability || '').toUpperCase() === 'REACHABLE');
+    setAssistantPrefill(isReachable ? `Why is ${pkgName} REACHABLE?` : `Explain ${pkgName}`);
+    setAssistantOpen(true);
+  };
+
+  const assistantPage =
+    (activeTab === 'static' && scanResult) || (activeTab === 'full' && fullScanResult)
+      ? 'results'
+      : 'landing';
+
+  const topReachablePackage = (() => {
+    if (activeTab === 'full' && Array.isArray(fullScanResult?.results)) {
+      const hit = fullScanResult.results.find((p) =>
+        p.cves?.some((c) => (c.reachability || '').toUpperCase() === 'REACHABLE')
+      );
+      if (hit) return hit.package_name;
+    }
+    if (activeTab === 'static' && Array.isArray(scanResult?.findings)) {
+      const hit = scanResult.findings.find(
+        (f) =>
+          (f.reachability || f.typosquat?.reachability || f.cves?.[0]?.reachability || '').toUpperCase() ===
+          'REACHABLE'
+      );
+      if (hit) return hit.package_name;
+    }
+    return null;
+  })();
+
   const [apiConfig, setApiConfig] = useState({
     sandbox_enabled: false,
     public_demo: true,
     max_upload_mb: 15,
     max_uncompressed_mb: 50,
-    max_zip_files: 1000
+    max_zip_files: 1000,
+    assistant_enabled: false,
+    assistant_mode: 'guide'
   });
 
   useEffect(() => {
@@ -497,7 +536,9 @@ function App() {
                   </div>
                 )}
 
-                {!loading && scanResult && <ScanResults result={scanResult} />}
+                {!loading && scanResult && (
+                  <ScanResults result={scanResult} onExplain={handleExplainFinding} />
+                )}
               </>
             )}
 
@@ -559,6 +600,7 @@ function App() {
                     result={fullScanResult.results}
                     jobId={fullScanResult.jobId}
                     projectName={fullScanResult.projectName}
+                    onExplain={handleExplainFinding}
                   />
                 )}
               </>
@@ -603,6 +645,22 @@ function App() {
           Sentinel-Chain · Supply-Chain Security &amp; AST Exploitability Engine
         </p>
       </footer>
+
+      {/* Sentinel Assistant Drawer / Mobile Sheet */}
+      <SentinelAssistant
+        open={assistantOpen}
+        onOpen={() => setAssistantOpen(true)}
+        onClose={() => setAssistantOpen(false)}
+        prefillText={assistantPrefill}
+        onClearPrefill={() => setAssistantPrefill('')}
+        jobId={activeTab === 'full' ? fullScanResult?.jobId || null : null}
+        page={assistantPage}
+        assistantConfig={{
+          assistant_enabled: apiConfig?.assistant_enabled ?? false,
+          assistant_mode: apiConfig?.assistant_mode ?? 'guide'
+        }}
+        topReachablePackage={topReachablePackage}
+      />
     </div>
   );
 }
