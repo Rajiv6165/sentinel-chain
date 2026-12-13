@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     JSON,
+    UniqueConstraint,
     func
 )
 from sqlalchemy.orm import declarative_base, relationship
@@ -23,9 +24,13 @@ def utc_now():
 
 class Project(Base):
     __tablename__ = "projects"
+    __table_args__ = (
+        UniqueConstraint("visitor_id", "name", name="uq_projects_visitor_name"),
+    )
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    name = Column(String(255), unique=True, nullable=False, index=True)
+    visitor_id = Column(String(36), nullable=True, index=True)
+    name = Column(String(60), nullable=False, index=True)
     description = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
@@ -36,6 +41,7 @@ class Project(Base):
         latest = self.scans[0] if self.scans else None
         return {
             "id": self.id,
+            "visitor_id": self.visitor_id,
             "name": self.name,
             "description": self.description,
             "created_at": self.created_at.isoformat() if self.created_at else None,
@@ -48,6 +54,7 @@ class Scan(Base):
     __tablename__ = "scans"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
+    visitor_id = Column(String(36), nullable=True, index=True)
     project_id = Column(String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
     scan_type = Column(String(50), default="full", nullable=False)  # "full", "sandbox"
     status = Column(String(50), default="pending", nullable=False)  # "pending", "running", "completed", "failed"
@@ -70,6 +77,7 @@ class Scan(Base):
     def to_summary_dict(self):
         return {
             "id": self.id,
+            "visitor_id": self.visitor_id,
             "project_id": self.project_id,
             "scan_type": self.scan_type,
             "status": self.status,

@@ -8,6 +8,7 @@ from typing import Dict, Any, List, Optional, Tuple
 import anthropic
 from utils.scoring import score_dependencies
 from utils.registry import is_valid_package_name, DEFAULT_MAX_LIVE_LOOKUPS
+from utils.validators import is_valid_uuid4
 from db.job_store import job_store
 
 # ==========================================
@@ -236,6 +237,8 @@ def tool_get_finding(job_id: Optional[str], package: str) -> str:
 
     if not job_id:
         return "No scan job_id provided. Finding details are unavailable without a scan context."
+    if not is_valid_uuid4(job_id):
+        return "Error: job_id must be a valid UUID4."
 
     job = job_store.get_full_scan_job(job_id)
     if not job:
@@ -264,6 +267,8 @@ def tool_list_findings(
 ) -> str:
     if not job_id:
         return "No scan job_id provided. Finding list is unavailable without a scan context."
+    if not is_valid_uuid4(job_id):
+        return "Error: job_id must be a valid UUID4."
 
     job = job_store.get_full_scan_job(job_id)
     if not job:

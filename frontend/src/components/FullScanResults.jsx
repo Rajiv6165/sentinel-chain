@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect, useMemo, Suspense, lazy } from 'react';
 import html2pdf from 'html2pdf.js';
-import { API_BASE_URL, extractErrorMessage } from '../config';
+import { API_BASE_URL, apiFetch, extractErrorMessage } from '../config';
 import CallChainDiagram from './CallChainDiagram';
 import RiskGauge from './RiskGauge';
 
@@ -37,7 +37,7 @@ export default function FullScanResults({ result = [], jobId, projectName, onExp
 
   useEffect(() => {
     if (!jobId) return;
-    fetch(`${API_BASE_URL}/api/scans/${jobId}/diff`)
+    apiFetch(`${API_BASE_URL}/api/scans/${jobId}/diff`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data) setDiffData(data);
@@ -50,7 +50,7 @@ export default function FullScanResults({ result = [], jobId, projectName, onExp
     setIsSigning(true);
     setSignError('');
     try {
-      const res = await fetch(`${API_BASE_URL}/api/sbom/${jobId}/attestation?sign=true`);
+      const res = await apiFetch(`${API_BASE_URL}/api/sbom/${jobId}/attestation?sign=true`);
       if (!res.ok) {
         const errorDetail = await extractErrorMessage(res, 'Failed to generate signed attestation');
         throw new Error(errorDetail);

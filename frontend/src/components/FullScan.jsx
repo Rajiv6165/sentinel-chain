@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { API_BASE_URL, extractErrorMessage } from '../config';
+import { API_BASE_URL, apiFetch, extractErrorMessage } from '../config';
 
 export default function FullScan({ onScanResult, setLoading, apiConfig, externalError, onClearError }) {
   const [file, setFile] = useState(null);
@@ -14,7 +14,7 @@ export default function FullScan({ onScanResult, setLoading, apiConfig, external
     if (apiConfig) {
       setConfig(apiConfig);
     } else {
-      fetch(`${API_BASE_URL}/api/config`)
+      apiFetch(`${API_BASE_URL}/api/config`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (data) setConfig(data);
@@ -85,7 +85,7 @@ export default function FullScan({ onScanResult, setLoading, apiConfig, external
     }
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/full-scan`, {
+      const response = await apiFetch(`${API_BASE_URL}/api/full-scan`, {
         method: 'POST',
         body: formData,
       });
@@ -113,7 +113,7 @@ export default function FullScan({ onScanResult, setLoading, apiConfig, external
 
     const interval = setInterval(async () => {
       try {
-        const res = await fetch(`${API_BASE_URL}/api/full-scan/${jobId}`);
+        const res = await apiFetch(`${API_BASE_URL}/api/full-scan/${jobId}`);
         const data = await res.json();
 
         // Dynamically drive terminal lines from real job status updates
@@ -174,8 +174,9 @@ export default function FullScan({ onScanResult, setLoading, apiConfig, external
         </label>
         <input
           type="text"
+          maxLength={60}
           value={projectName}
-          onChange={(e) => setProjectName(e.target.value)}
+          onChange={(e) => setProjectName(e.target.value.slice(0, 60))}
           placeholder="e.g. sentinel-core or payments-service"
           className="w-full px-4 py-3 bg-[#0B1220] border border-[rgba(148,170,210,0.16)] rounded-xl text-[#EAF0FA] placeholder-[#7A89A3] font-mono text-sm focus:outline-none focus:border-[#FFB547] transition-colors"
         />

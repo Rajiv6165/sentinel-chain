@@ -95,9 +95,9 @@ async function runDirectApiVerification() {
     throw new Error('Could not find file input in #scanner');
   }
 
-  // Set up response promise for /api/scan
+  // Set up response promise for /api/scan (ignore CORS OPTIONS preflight)
   const scanPromise = page.waitForResponse(
-    (res) => res.url().includes('/api/scan') && res.status() === 200,
+    (res) => res.url().includes('/api/scan') && res.request().method() === 'POST' && res.status() === 200,
     { timeout: 15000 }
   );
 
@@ -157,7 +157,7 @@ async function runDirectApiVerification() {
   // Wait for job polling to complete and diff to be fetched by FullScanResults
   console.log('Waiting for background pipeline job to complete...');
   const diffRes = await page.waitForResponse(
-    (res) => res.url().includes(`/api/scans/${jobId}/diff`) && res.status() === 200,
+    (res) => res.url().includes(`/api/scans/${jobId}/diff`) && res.request().method() === 'GET' && res.status() === 200,
     { timeout: 30000 }
   );
   console.log(`Unified scan completed and diff loaded! (status ${diffRes.status()} from ${diffRes.url()})`);

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { API_BASE_URL, extractErrorMessage } from '../config';
+import { API_BASE_URL, apiFetch, extractErrorMessage } from '../config';
 
 const MAX_MESSAGE_CHARS = 500;
 
@@ -210,7 +210,7 @@ export default function SentinelAssistant({
         content: String(m.content).slice(0, MAX_MESSAGE_CHARS)
       }));
 
-      const res = await fetch(`${API_BASE_URL}/api/assistant`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/assistant`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

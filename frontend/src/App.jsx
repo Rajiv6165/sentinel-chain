@@ -12,7 +12,7 @@ import UseInCI from './components/UseInCI';
 import StickyMiniNav from './components/StickyMiniNav';
 import FadeInSection from './components/FadeInSection';
 import SentinelAssistant from './components/SentinelAssistant';
-import { API_BASE_URL, extractErrorMessage } from './config';
+import { API_BASE_URL, apiFetch, extractErrorMessage } from './config';
 import sampleReportData from './data/sampleReport.json';
 
 // Lazy-loaded components for performance and code splitting
@@ -82,7 +82,7 @@ function App() {
   });
 
   useEffect(() => {
-    fetch(`${API_BASE_URL}/api/config`)
+    apiFetch(`${API_BASE_URL}/api/config`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data) {
@@ -143,7 +143,7 @@ function App() {
       const formData = new FormData();
       formData.append('file', file);
       try {
-        const res = await fetch(`${API_BASE_URL}/api/full-scan`, {
+        const res = await apiFetch(`${API_BASE_URL}/api/full-scan`, {
           method: 'POST',
           body: formData
         });
@@ -157,7 +157,7 @@ function App() {
         // Poll job status
         const pollInterval = setInterval(async () => {
           try {
-            const pollRes = await fetch(`${API_BASE_URL}/api/full-scan/${jobId}`);
+            const pollRes = await apiFetch(`${API_BASE_URL}/api/full-scan/${jobId}`);
             const pollData = await pollRes.json();
             if (pollData.status === 'completed') {
               clearInterval(pollInterval);
@@ -193,7 +193,7 @@ function App() {
       const formData = new FormData();
       formData.append('file', file);
       try {
-        const res = await fetch(`${API_BASE_URL}/api/scan`, {
+        const res = await apiFetch(`${API_BASE_URL}/api/scan`, {
           method: 'POST',
           body: formData
         });

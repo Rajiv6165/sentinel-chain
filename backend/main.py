@@ -39,12 +39,18 @@ from db.migrations import run_migrations
 from db.job_store import job_store
 from routes.assistant import router as assistant_router
 from services.assistant import is_assistant_enabled
+from utils.validators import is_valid_uuid4, normalize_visitor_id, validate_project_name
 
 # ==========================
 # Deployment Configuration
 # ==========================
 # Default ENABLE_SANDBOX=false: sandbox execution is disabled by default for public deployment safety
 ENABLE_SANDBOX = os.environ.get("ENABLE_SANDBOX", "false").lower() in ("true", "1", "yes")
+PUBLIC_DEMO = os.environ.get("PUBLIC_DEMO", "true").lower() in ("true", "1", "yes")
+try:
+    RETENTION_DAYS = max(1, int(os.environ.get("RETENTION_DAYS", "7")))
+except ValueError:
+    RETENTION_DAYS = 7
 
 # CORS restricted to frontend origins (configurable via CORS_ORIGINS)
 DEFAULT_CORS_ORIGINS = "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173"
@@ -78,7 +84,7 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type", "Authorization", "X-Visitor-Id", "Accept"],
 )
 
 app.include_router(assistant_router)
@@ -119,11 +125,36 @@ class ProjectCreateRequest(BaseModel):
 # Load top packages dataset
 TOP_PACKAGES = []
 TOP_PACKAGES_PATH = os.path.join(os.path.dirname(__file__), "data", "top_packages.json")
+_retention_task: Optional[asyncio.Task] = None
+
+
+def _get_visitor_id(request: Request) -> Optional[str]:
+    return normalize_visitor_id(request.headers.get("X-Visitor-Id"))
+
+
+def _require_uuid4_job_id(job_id: str) -> str:
+    if not is_valid_uuid4(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job ID format; valid UUID4 required.")
+    return job_id.strip().lower()
+
+
+async def _daily_retention_loop():
+    """Runs daily retention purge in public-demo mode."""
+    while True:
+        try:
+            await asyncio.sleep(86400)
+            if PUBLIC_DEMO:
+                stats = job_store.purge_old_scans_and_artifacts(retention_days=RETENTION_DAYS)
+                print(f"🧹 Daily retention purge complete: {stats}")
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            print(f"⚠️ Warning: Daily retention purge failed: {e}")
 
 
 @app.on_event("startup")
 async def startup_event():
-    global TOP_PACKAGES
+    global TOP_PACKAGES, _retention_task
     if os.path.exists(TOP_PACKAGES_PATH):
         try:
             with open(TOP_PACKAGES_PATH, "r", encoding="utf-8") as f:
@@ -144,6 +175,26 @@ async def startup_event():
     else:
         print("ℹ️ Persistence disabled (DATABASE_URL not set). Using in-memory job store.")
 
+    if PUBLIC_DEMO:
+        try:
+            stats = job_store.purge_old_scans_and_artifacts(retention_days=RETENTION_DAYS)
+            print(f"🧹 Startup retention purge complete ({RETENTION_DAYS}d): {stats}")
+        except Exception as e:
+            print(f"⚠️ Warning: Startup retention purge failed: {e}")
+        _retention_task = asyncio.create_task(_daily_retention_loop())
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    global _retention_task
+    if _retention_task and not _retention_task.done():
+        _retention_task.cancel()
+        try:
+            await _retention_task
+        except asyncio.CancelledError:
+            pass
+        _retention_task = None
+
 
 @app.get("/health")
 @app.get("/api/health")
@@ -162,7 +213,7 @@ async def get_public_config():
     limits = get_active_limits()
     return {
         "sandbox_enabled": ENABLE_SANDBOX,
-        "public_demo": True,
+        "public_demo": PUBLIC_DEMO,
         "max_upload_mb": limits["max_upload_mb"],
         "max_uncompressed_mb": limits["max_uncompressed_mb"],
         "max_zip_files": limits["max_zip_files"],
@@ -296,8 +347,9 @@ async def start_sandbox_scan(request: Request, req: SandboxScanRequest, backgrou
     if req.ecosystem not in ["npm", "pypi"]:
         raise HTTPException(status_code=400, detail="ecosystem must be 'npm' or 'pypi'")
 
+    visitor_id = _get_visitor_id(request)
     job_id = str(uuid.uuid4())
-    job_store.create_sandbox_job(job_id, req.ecosystem, req.package_name, req.version)
+    job_store.create_sandbox_job(job_id, req.ecosystem, req.package_name, req.version, visitor_id=visitor_id)
     background_tasks.add_task(process_sandbox_scan, job_id, req.ecosystem, req.package_name, req.version)
 
     return {"job_id": job_id, "status": "pending"}
@@ -305,6 +357,7 @@ async def start_sandbox_scan(request: Request, req: SandboxScanRequest, backgrou
 
 @app.get("/api/sandbox-scan/{job_id}")
 async def get_sandbox_scan_status(job_id: str):
+    job_id = _require_uuid4_job_id(job_id)
     job = job_store.get_sandbox_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -452,6 +505,12 @@ async def start_full_scan(
     if not file.filename.endswith(".zip"):
         raise HTTPException(status_code=400, detail="Only .zip files are supported for full scans")
 
+    try:
+        validated_project = validate_project_name(project_name)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    visitor_id = _get_visitor_id(request)
     temp_dir = tempfile.mkdtemp(prefix="full_scan_")
     zip_path = os.path.join(temp_dir, "repo.zip")
 
@@ -474,7 +533,7 @@ async def start_full_scan(
             return {"findings": [], "message": "No package.json or requirements.txt found in the repository."}
 
         job_id = str(uuid.uuid4())
-        job_store.create_full_scan_job(job_id, project_name=project_name)
+        job_store.create_full_scan_job(job_id, project_name=validated_project, visitor_id=visitor_id)
 
         background_tasks.add_task(process_full_scan, job_id, temp_dir, manifest_path)
         return {"job_id": job_id, "status": "pending"}
@@ -489,6 +548,7 @@ async def start_full_scan(
 
 @app.get("/api/full-scan/{job_id}")
 async def get_full_scan_status(job_id: str):
+    job_id = _require_uuid4_job_id(job_id)
     job = job_store.get_full_scan_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -500,6 +560,7 @@ async def get_full_scan_status(job_id: str):
 # ==========================
 @app.get("/api/sbom/{job_id}")
 async def get_sbom(job_id: str, format: str = "cyclonedx"):
+    job_id = _require_uuid4_job_id(job_id)
     job = job_store.get_full_scan_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -530,6 +591,7 @@ async def get_sbom(job_id: str, format: str = "cyclonedx"):
 
 @app.get("/api/sbom/{job_id}/attestation")
 async def get_attestation(job_id: str, sign: bool = False):
+    job_id = _require_uuid4_job_id(job_id)
     job = job_store.get_full_scan_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -576,44 +638,78 @@ async def get_attestation(job_id: str, sign: bool = False):
 # History & Trend API
 # ==========================
 @app.get("/api/projects")
-async def get_projects():
-    """List all projects with scan count and latest scan summary."""
-    return job_store.list_projects()
+async def get_projects(request: Request):
+    """List projects scoped to the X-Visitor-Id header in public-demo mode."""
+    visitor_id = _get_visitor_id(request)
+    if PUBLIC_DEMO:
+        return job_store.list_projects(visitor_id=visitor_id, scoped=True)
+    return job_store.list_projects(visitor_id=visitor_id, scoped=False)
 
 
 @app.post("/api/projects")
-async def create_project(req: ProjectCreateRequest):
-    """Create or retrieve a project by name."""
-    proj = job_store.get_or_create_project(req.name, req.description)
+async def create_project(req: ProjectCreateRequest, request: Request):
+    """Create or retrieve a project by name, scoped by X-Visitor-Id in public-demo mode."""
+    visitor_id = _get_visitor_id(request)
+    if PUBLIC_DEMO and not visitor_id:
+        raise HTTPException(status_code=400, detail="X-Visitor-Id header is required.")
+
+    try:
+        validated_name = validate_project_name(req.name)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    if not validated_name:
+        raise HTTPException(status_code=400, detail="Project name is required.")
+
+    proj = job_store.get_or_create_project(validated_name, req.description, visitor_id=visitor_id)
     return proj
 
 
 @app.get("/api/projects/{project_id}/scans")
-async def get_project_scans(project_id: str):
-    """List all historical scans for a project."""
-    return job_store.list_project_scans(project_id)
+async def get_project_scans(project_id: str, request: Request):
+    """List historical scans for a project scoped to X-Visitor-Id."""
+    visitor_id = _get_visitor_id(request)
+    if PUBLIC_DEMO:
+        return job_store.list_project_scans(project_id, visitor_id=visitor_id, scoped=True)
+    return job_store.list_project_scans(project_id, visitor_id=visitor_id, scoped=False)
 
 
 @app.get("/api/scans/{scan_id}/diff")
-async def get_scan_diff(scan_id: str, against: Optional[str] = None):
+async def get_scan_diff(scan_id: str, request: Request, against: Optional[str] = None):
     """
-    Diffs scan_id against another scan.
-    If 'against' is omitted, diffs against the previous completed scan for the project.
-    Returns findings that are new, resolved, or unchanged.
+    Diffs scan_id against another scan, strictly scoped to X-Visitor-Id in public-demo mode.
+    Returns 404 if X-Visitor-Id is missing or mismatched.
     """
+    scan_id = _require_uuid4_job_id(scan_id)
+    visitor_id = _get_visitor_id(request)
+
+    if PUBLIC_DEMO and not visitor_id:
+        raise HTTPException(status_code=404, detail="Current scan not found")
+
     current_scan = job_store.get_full_scan_job(scan_id)
     if not current_scan:
         raise HTTPException(status_code=404, detail="Current scan not found")
 
+    if PUBLIC_DEMO and current_scan.get("visitor_id") != visitor_id:
+        raise HTTPException(status_code=404, detail="Current scan not found")
+
     against_scan = None
     if against:
+        against = _require_uuid4_job_id(against)
         against_scan = job_store.get_full_scan_job(against)
         if not against_scan:
+            raise HTTPException(status_code=404, detail=f"Comparison scan '{against}' not found")
+        if PUBLIC_DEMO and against_scan.get("visitor_id") != visitor_id:
             raise HTTPException(status_code=404, detail=f"Comparison scan '{against}' not found")
     else:
         proj_ref = current_scan.get("project_id") or current_scan.get("project_name")
         if proj_ref:
-            against_scan = job_store.get_latest_project_scan(proj_ref, exclude_scan_id=scan_id)
+            against_scan = job_store.get_latest_project_scan(
+                proj_ref,
+                exclude_scan_id=scan_id,
+                visitor_id=visitor_id,
+                scoped=PUBLIC_DEMO
+            )
 
     diff = diff_scans(current=current_scan, previous=against_scan or [])
     return diff

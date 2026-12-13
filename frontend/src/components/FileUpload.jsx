@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { API_BASE_URL, extractErrorMessage } from '../config';
+import { API_BASE_URL, apiFetch, extractErrorMessage } from '../config';
 
 export default function FileUpload({ onScanResult, setLoading, apiConfig, externalError, onClearError }) {
   const [isDragging, setIsDragging] = useState(false);
@@ -14,7 +14,7 @@ export default function FileUpload({ onScanResult, setLoading, apiConfig, extern
     if (apiConfig) {
       setConfig(apiConfig);
     } else {
-      fetch(`${API_BASE_URL}/api/config`)
+      apiFetch(`${API_BASE_URL}/api/config`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (data) setConfig(data);
@@ -97,7 +97,7 @@ export default function FileUpload({ onScanResult, setLoading, apiConfig, extern
 
     try {
       const endpoint = scanMode === 'zip' ? `${API_BASE_URL}/api/reachability-scan` : `${API_BASE_URL}/api/scan`;
-      const res = await fetch(endpoint, {
+      const res = await apiFetch(endpoint, {
         method: 'POST',
         body: formData,
       });

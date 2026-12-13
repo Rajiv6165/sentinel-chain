@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { API_BASE_URL, extractErrorMessage } from '../config';
+import { API_BASE_URL, apiFetch, extractErrorMessage } from '../config';
 
 export default function LivePackageChecker() {
   const [ecosystem, setEcosystem] = useState('npm'); // 'npm' or 'pypi'
@@ -16,7 +16,7 @@ export default function LivePackageChecker() {
   // Fetch loaded packages count dynamically from /api/health
   useEffect(() => {
     let isMounted = true;
-    fetch(`${API_BASE_URL}/api/health`)
+    apiFetch(`${API_BASE_URL}/api/health`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (isMounted && data && typeof data.loaded_packages === 'number') {
@@ -83,7 +83,7 @@ export default function LivePackageChecker() {
       const formData = new FormData();
       formData.append('file', file);
 
-      const res = await fetch(`${API_BASE_URL}/api/scan`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/scan`, {
         method: 'POST',
         body: formData,
         signal: controller.signal

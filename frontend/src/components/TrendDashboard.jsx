@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { API_BASE_URL } from '../config';
+import { API_BASE_URL, apiFetch, extractErrorMessage } from '../config';
 
 export default function TrendDashboard() {
   const [projects, setProjects] = useState([]);
@@ -12,13 +12,14 @@ export default function TrendDashboard() {
   const [diffData, setDiffData] = useState(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [newProjectName, setNewProjectName] = useState('');
+  const [projectError, setProjectError] = useState('');
   const [showCreateModal, setShowCreateModal] = useState(false);
 
   // 1. Fetch Projects
   const fetchProjects = async () => {
     setLoadingProjects(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/projects`);
+      const res = await apiFetch(`${API_BASE_URL}/api/projects`);
       if (res.ok) {
         const data = await res.json();
         setProjects(data);
@@ -47,7 +48,7 @@ export default function TrendDashboard() {
     const fetchScans = async () => {
       setLoadingScans(true);
       try {
-        const res = await fetch(`${API_BASE_URL}/api/projects/${selectedProjectId}/scans`);
+        const res = await apiFetch(`${API_BASE_URL}/api/projects/${selectedProjectId}/scans`);
         if (res.ok) {
           const data = await res.json();
           // Filter completed scans and reverse for chronological order (oldest -> newest for graph)
@@ -66,23 +67,33 @@ export default function TrendDashboard() {
   // Create Project handler
   const handleCreateProject = async (e) => {
     e.preventDefault();
-    if (!newProjectName.trim()) return;
+    const trimmed = newProjectName.trim();
+    if (!trimmed) return;
+    if (trimmed.length > 60) {
+      setProjectError('Project name must be 60 characters or fewer.');
+      return;
+    }
+    setProjectError('');
 
     try {
-      const res = await fetch(`${API_BASE_URL}/api/projects`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/projects`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: newProjectName.trim() }),
+        body: JSON.stringify({ name: trimmed }),
       });
-      if (res.ok) {
-        const created = await res.json();
-        setNewProjectName('');
-        setShowCreateModal(false);
-        await fetchProjects();
-        setSelectedProjectId(created.id || created.name);
+      if (!res.ok) {
+        const msg = await extractErrorMessage(res, 'Failed to create project');
+        setProjectError(msg);
+        return;
       }
+      const created = await res.json();
+      setNewProjectName('');
+      setProjectError('');
+      setShowCreateModal(false);
+      await fetchProjects();
+      setSelectedProjectId(created.id || created.name);
     } catch (err) {
-      console.error('Failed to create project:', err);
+      setProjectError(err.message || 'Failed to create project');
     }
   };
 
@@ -92,7 +103,7 @@ export default function TrendDashboard() {
     setLoadingDiff(true);
     setDiffData(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/scans/${scanId}/diff`);
+      const res = await apiFetch(`${API_BASE_URL}/api/scans/${scanId}/diff`);
       if (res.ok) {
         const data = await res.json();
         setDiffData(data);
@@ -574,12 +585,19 @@ export default function TrendDashboard() {
               <label className="block text-xs font-mono uppercase tracking-wider text-[#9AA7BD] mb-1.5">Project Name</label>
               <input
                 type="text"
+                maxLength={60}
                 value={newProjectName}
-                onChange={(e) => setNewProjectName(e.target.value)}
+                onChange={(e) => {
+                  setNewProjectName(e.target.value.slice(0, 60));
+                  setProjectError('');
+                }}
                 placeholder="e.g. backend-service"
                 required
                 className="w-full px-3.5 py-2.5 bg-[#070B14] border border-[rgba(148,170,210,0.2)] rounded-xl text-[#EAF0FA] placeholder-[#7A89A3] font-mono text-xs focus:outline-none focus:border-[#FFB547]"
               />
+              {projectError && (
+                <p className="text-[11px] font-mono text-[#FF5A5F] mt-1.5">{projectError}</p>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button

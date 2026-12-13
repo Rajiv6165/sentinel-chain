@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { API_BASE_URL } from '../config';
+import { API_BASE_URL, apiFetch } from '../config';
 
 export default function Nav() {
   const [apiStatus, setApiStatus] = useState('CHECKING'); // ONLINE, WAKING UP, OFFLINE
@@ -14,7 +14,7 @@ export default function Nav() {
       const timeoutId = setTimeout(() => controller.abort(), 3000);
 
       try {
-        const res = await fetch(`${API_BASE_URL}/api/health`, {
+        const res = await apiFetch(`${API_BASE_URL}/api/health`, {
           signal: controller.signal
         });
         clearTimeout(timeoutId);
