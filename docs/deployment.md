@@ -14,23 +14,24 @@ This guide describes how to configure, harden, and deploy Sentinel-Chain as a pu
                       ┌──────────────────▼────────────────────┐
                       │    Frontend (Vercel / Netlify)        │
                       │  - React 19 + Vite                    │
-                      │  - Public demo warning banner         │
+                      │  - Visitor UUID in localStorage       │
                       │  - Dynamic sandbox tab visibility     │
                       └──────────────────┬────────────────────┘
-                                         │ HTTPS / CORS
+                                         │ HTTPS / CORS (X-Visitor-Id)
                       ┌──────────────────▼────────────────────┐
                       │   Backend API (Render / Railway)      │
                       │  - Non-root production container      │
+                      │  - Listens on $PORT (default 8000)    │
+                      │  - Auto-migrations when DATABASE_URL  │
                       │  - Rate limiting per IP (SlowAPI)     │
                       │  - Safe zip extraction (anti-slip)    │
-                      │  - Per-scan 60s timeout               │
-                      │  - Daily LLM narrative cap            │
+                      │  - 7-day public-demo retention job    │
                       │  - Disabled sandbox by default        │
                       └──────────┬──────────────────┬─────────┘
                                  │                  │
                 ┌────────────────▼─────────┐   ┌────▼─────────────────┐
                 │ Hosted PostgreSQL (Neon) │   │ Anthropic Claude API │
-                │ - Auto-migrations        │   │ - Capped daily quota │
+                │ - Alembic 001 & 002      │   │ - Capped daily quota │
                 │ - In-memory fallback     │   └──────────────────────┘
                 └──────────────────────────┘
 ```
@@ -39,25 +40,69 @@ This guide describes how to configure, harden, and deploy Sentinel-Chain as a pu
 
 ## 2. Environment Variables Reference
 
-| Variable | Scope | Default | Description |
-| :--- | :---: | :---: | :--- |
-| `ENABLE_SANDBOX` | Backend | `false` | **Critical Security Flag**. Keep `false` in public deployments. Running untrusted package install scripts requires privileged Docker access that must never be exposed to public web traffic. |
-| `DATABASE_URL` | Backend | *(empty)* | PostgreSQL connection string (`postgresql://user:pass@host:5432/db`). If omitted, Sentinel-Chain gracefully degrades to an in-memory job store. |
-| `CORS_ORIGINS` | Backend | `http://localhost:5173,...` | Comma-separated list of allowed frontend origins (e.g. `https://sentinel-chain.vercel.app`). Wildcard `*` is disallowed in production. |
-| `ANTHROPIC_API_KEY` | Backend | *(empty)* | Optional. Server-only API key enabling Claude narratives and Sentinel Assistant LLM mode. Never exposed to frontend or `/api/config`. |
-| `ASSISTANT_ENABLED` | Backend | `false` *(unless key set)* | Controls Sentinel Assistant LLM mode (`true`/`false`). Defaults to `false` when `ANTHROPIC_API_KEY` is absent; falls back to Guide Mode. |
-| `ASSISTANT_MODEL` | Backend | `claude-haiku-5-5` | Anthropic model ID used by Sentinel Assistant when AI mode is active. |
-| `ASSISTANT_DAILY_CAP` | Backend | `150` | Global daily request cap for Sentinel Assistant before falling back to Guide Mode (`429`). |
-| `LLM_DAILY_CAP` | Backend | `50` | Maximum number of Anthropic LLM narrative calls per calendar day to prevent unexpected API costs on a public demo. |
-| `MAX_UPLOAD_MB` | Backend | `15` | Maximum permitted zip/file upload size in megabytes (legacy: `MAX_UPLOAD_SIZE_BYTES`). Uploads exceeding this are rejected with HTTP 413. |
-| `MAX_UNCOMPRESSED_MB`| Backend | `50` | Maximum cumulative uncompressed zip size in megabytes (legacy: `MAX_UNCOMPRESSED_SIZE_BYTES`) to prevent zip-bomb attacks. |
-| `MAX_ZIP_FILES` | Backend | `1000` | Maximum number of files in an uploaded repository zip (legacy: `MAX_FILE_COUNT`), excluding filtered folders/media. |
-| `SCAN_TIMEOUT_SECONDS` | Backend | `60` | Maximum duration before an AST reachability or unified scan times out. |
-| `VITE_API_URL` | Frontend | *(empty)* | Backend base URL for the frontend application (e.g. `https://sentinel-chain-api.onrender.com`). |
+| Variable | Scope | Default | Required in Prod | Description |
+| :--- | :---: | :---: | :---: | :--- |
+| `PUBLIC_DEMO` | Backend | `true` | No | Enables per-visitor (`X-Visitor-Id`) scoping on project/scan history and the 7-day retention purge on startup and daily. |
+| `RETENTION_DAYS` | Backend | `7` | No | Number of days before scans and artifacts are deleted by the retention job when `PUBLIC_DEMO=true`. |
+| `ENABLE_SANDBOX` | Backend | `false` | No | **Critical Security Flag**. Keep `false` in public deployments. Running untrusted package install scripts requires privileged Docker access. |
+| `DATABASE_URL` | Backend | *(empty)* | Recommended | PostgreSQL connection string (`postgresql://user:pass@host:5432/db`). Runs Alembic migrations on startup when set; omits falls back to in-memory store. |
+| `CORS_ORIGINS` | Backend | `http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173` | Yes | Comma-separated list of allowed frontend origins (e.g. `https://sentinel-chain.vercel.app`). Wildcard `*` is disallowed in production. |
+| `PORT` | Backend (Docker) | `8000` | Auto-injected | HTTP port bound by `uvicorn` inside `backend/Dockerfile` (`--port ${PORT:-8000}`). Injected automatically by Render/Railway. |
+| `ENABLE_DOCS` | Backend | `true` | No | Exposes Swagger UI at `/api/docs` when `true`. Set to `false` to disable public API docs. |
+| `ANTHROPIC_API_KEY` | Backend | *(empty)* | No | Optional server-only Anthropic key enabling AI narratives and Sentinel Assistant LLM mode. Never exposed to `/api/config` or frontend. |
+| `ASSISTANT_ENABLED` | Backend | `false` *(unless key set)* | No | Enables Sentinel Assistant LLM mode (`true`/`false`). Defaults to `false` when `ANTHROPIC_API_KEY` is missing; falls back to deterministic Guide Mode. |
+| `ASSISTANT_MODEL` | Backend | `claude-haiku-5-5` | No | Anthropic model ID used by Sentinel Assistant when AI mode is active. |
+| `ASSISTANT_DAILY_CAP` | Backend | `150` | No | Global daily request cap for Sentinel Assistant before returning HTTP `429` with Guide Mode fallback. |
+| `LLM_DAILY_CAP` | Backend | `50` | No | Maximum number of Anthropic per-finding narrative calls per calendar day. |
+| `MAX_UPLOAD_MB` | Backend | `15` | No | Maximum upload size in MB for manifests/zips (legacy fallback: `MAX_UPLOAD_SIZE_BYTES`). Exceeding returns HTTP `413`. |
+| `MAX_UNCOMPRESSED_MB` | Backend | `50` | No | Maximum cumulative uncompressed zip size in MB (legacy fallback: `MAX_UNCOMPRESSED_SIZE_BYTES`). |
+| `MAX_ZIP_FILES` | Backend | `1000` | No | Maximum extracted file count per zip archive (legacy fallback: `MAX_FILE_COUNT`), excluding skipped dirs/media. |
+| `SCAN_TIMEOUT_SECONDS` | Backend | `60` | No | Maximum execution duration in seconds before a reachability or unified scan times out. |
+| `MAX_LIVE_LOOKUPS` | Backend | `40` | No | Per-scan cap on outbound live npm/PyPI registry HTTP metadata lookups for cache-miss flagged dependencies. |
+| `MAX_REGISTRY_CONCURRENCY` | Backend | `5` | No | Maximum concurrent outbound registry HTTP requests allowed by the bounded semaphore. |
+| `SENTINEL_OFFLINE` | Backend | *(empty)* | No | Set to `1` to disable live outbound registry and OSV patch HTTP calls (offline/benchmark mode). |
+| `GITHUB_TOKEN` | CI Action Only | *(empty)* | No | Used only by `github_action_runner.py` to post PR comments (skipped if unset). **Not read** by `backend/utils/vulnerability.py` patch extraction (fetches public `.patch` URLs without auth; failed fetches log and return `[]`). |
+| `GITHUB_REPOSITORY`, `GITHUB_EVENT_PATH`, `GITHUB_RUN_ID`, `SENTINEL_PROJECT_NAME` | CI / Provenance | *(empty / `local`)* | No | Populated by GitHub Actions CI runner (`github_action_runner.py`) and Sigstore attestation metadata (`GITHUB_RUN_ID`). |
+| `VITE_API_URL` | Frontend | *(empty)* | Yes | Backend base URL baked into the Vite production build (e.g. `https://sentinel-chain-api.onrender.com`). |
 
 ---
 
-## 3. Step-by-Step Free-Tier Deployment
+## 3. Copy-Paste Environment Blocks
+
+### Render (Backend Web Service)
+Paste these into **Render Dashboard -> Environment -> Add from .env**:
+
+```env
+PUBLIC_DEMO=true
+RETENTION_DAYS=7
+ENABLE_SANDBOX=false
+ENABLE_DOCS=false
+DATABASE_URL=postgresql://<user>:<password>@<host>/<db>?sslmode=require
+CORS_ORIGINS=https://your-frontend.vercel.app
+MAX_UPLOAD_MB=15
+MAX_UNCOMPRESSED_MB=50
+MAX_ZIP_FILES=1000
+SCAN_TIMEOUT_SECONDS=60
+MAX_LIVE_LOOKUPS=40
+MAX_REGISTRY_CONCURRENCY=5
+LLM_DAILY_CAP=50
+ASSISTANT_ENABLED=false
+ASSISTANT_MODEL=claude-haiku-5-5
+ASSISTANT_DAILY_CAP=150
+# Optional: set ANTHROPIC_API_KEY and ASSISTANT_ENABLED=true to turn on AI mode
+# ANTHROPIC_API_KEY=sk-ant-...
+```
+
+### Vercel (Frontend Static App)
+Paste this into **Vercel Dashboard -> Project Settings -> Environment Variables**:
+
+```env
+VITE_API_URL=https://your-backend.onrender.com
+```
+
+---
+
+## 4. Step-by-Step Free-Tier Deployment
 
 ### Step A: Free Hosted PostgreSQL (Neon / Supabase)
 1. Sign up for a free PostgreSQL instance at [Neon](https://neon.tech) or [Supabase](https://supabase.com).
@@ -72,21 +117,15 @@ This guide describes how to configure, harden, and deploy Sentinel-Chain as a pu
 2. In [Render Dashboard](https://dashboard.render.com), click **New +** -> **Web Service**.
 3. Connect your repository:
    - **Root Directory**: `backend`
-   - **Environment**: **Docker** (Render will automatically detect `backend/Dockerfile`)
+   - **Environment**: **Docker** (Render detects `backend/Dockerfile`)
    - **Region**: Select your preferred region (e.g., Oregon or Frankfurt).
    - **Instance Type**: **Free**
-4. In the **Environment Variables** section, configure:
-   - `ENABLE_SANDBOX`: `false`
-   - `DATABASE_URL`: Your Postgres connection string from Step A.
-   - `CORS_ORIGINS`: Your frontend URL (e.g. `https://sentinel-chain.vercel.app`).
-   - `LLM_DAILY_CAP`: `50`
-   - `ANTHROPIC_API_KEY`: *(Optional)* Your Anthropic API key.
-5. Click **Create Web Service**.
-6. Render will build the non-root production Docker image and start the service.
-7. Verify the service health:
+4. Add the Render environment variables from Section 3 (`DATABASE_URL`, `CORS_ORIGINS`, etc.).
+5. Click **Create Web Service**. The container runs as non-root `appuser` (UID `10001`), listens on `$PORT` (default `8000`), and automatically applies Alembic migrations (`001_initial_schema` -> `002_add_visitor_id`) on startup when `DATABASE_URL` is set.
+6. Verify service health:
    ```bash
    curl -f https://<your-render-url>/api/health
-   # Expected response: {"status":"ok","loaded_packages":100,"db_enabled":true,"sandbox_enabled":false}
+   # Expected: {"status":"ok","loaded_packages":1988,"db_enabled":true,"sandbox_enabled":false}
    ```
 
 ### Step C: Frontend Deployment on Vercel (or Netlify / Render Static Site)
@@ -97,24 +136,17 @@ This guide describes how to configure, harden, and deploy Sentinel-Chain as a pu
    - **Root Directory**: `frontend`
    - **Build Command**: `npm run build`
    - **Output Directory**: `dist`
-4. In **Environment Variables**, add:
-   - `VITE_API_URL`: Your backend URL from Step B (e.g. `https://sentinel-chain-api.onrender.com`).
-5. Click **Deploy**.
-6. Once deployed, copy your production frontend URL (e.g. `https://sentinel-chain.vercel.app`) and ensure it is listed in the backend's `CORS_ORIGINS` variable.
+4. Add `VITE_API_URL` from Section 3.
+5. Click **Deploy**, then verify your Vercel domain is listed in the backend's `CORS_ORIGINS`.
 
 ---
 
-## 4. Production Hardening Checklist
+## 5. Production Hardening Checklist
 
 - [x] **Disabled Sandbox Engine**: `ENABLE_SANDBOX=false` disables the Phase 3 containerized install engine and Docker socket access, protecting the host machine.
-- [x] **Safe Zip Extraction**:
-  - Rejects Zip-Slip directory traversal attempts.
-  - Rejects symbolic links to avoid arbitrary host filesystem reading.
-  - Enforces 15 MB upload limit, 50 MB uncompressed limit, and 1,000 file limit (zip-bomb protection).
-  - Guarantees immediate cleanup of temporary extraction directories in all execution paths.
-- [x] **Rate Limiting**: Configured via SlowAPI (`10-20 requests/minute` per IP for upload and scan endpoints).
-- [x] **Cost Protection**: Daily Anthropic API call quota (`LLM_DAILY_CAP`, `ASSISTANT_DAILY_CAP`, and per-IP `5/min` / `20/day` limits) prevents unexpected billing spikes.
+- [x] **Per-Visitor Isolation & Retention**: `PUBLIC_DEMO=true` scopes `/api/projects`, `/api/projects/{id}/scans`, and `/api/scans/{id}/diff` by `X-Visitor-Id` and deletes scans/artifacts older than 7 days (`RETENTION_DAYS`) on startup and once daily.
+- [x] **Safe Zip Extraction**: Rejects Zip-Slip directory traversal and symlinks, enforces upload/uncompressed/file-count caps, and cleans up temporary directories.
+- [x] **Rate Limiting & Cost Protection**: SlowAPI per-IP upload/scan limits plus `LLM_DAILY_CAP` and `ASSISTANT_DAILY_CAP` (`5/min`, `20/day` per IP).
 - [x] **Sentinel Assistant Guardrails**: Strictly read-only tools, untrusted data containment blocks, and Guide Mode fallback when `ANTHROPIC_API_KEY` is unset (see [docs/assistant.md](assistant.md)).
-- [x] **Non-Root Docker Execution**: Runs as unprivileged user `appuser` (UID 10001).
-- [x] **Public Warning Banner**: Prominently notifies visitors that the instance is a public demo and private source code should not be uploaded.
+- [x] **Non-Root Docker Execution**: Runs as unprivileged user `appuser` (UID `10001`).
 - [x] **Sigstore Server Safety**: Interactive OIDC browser flows are disabled on headless server runtimes; verification and CI-ambient token signing remain operational.

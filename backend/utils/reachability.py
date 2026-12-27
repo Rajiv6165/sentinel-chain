@@ -2,7 +2,7 @@ import networkx as nx
 import os
 from .callgraph.javascript import JavascriptCallGraphBuilder
 from .callgraph.python import PythonCallGraphBuilder
-from .vulnerability import get_vulnerable_functions
+from .vulnerability import get_vulnerable_functions, PatchDataUnavailableError
 
 
 def detect_languages(project_dir: str) -> list[str]:
@@ -121,10 +121,14 @@ async def analyze_reachability(project_dir: str, findings: list[dict]) -> list[d
                     node_name = f"{pkg}.{func}"
                     if node_name in graph.nodes():
                         target_nodes.append(node_name)
+            except PatchDataUnavailableError as e:
+                finding["reachability"] = "UNKNOWN"
+                finding["reachability_reason"] = str(e)
+                continue
             except Exception as e:
                 print(f"Failed to get OSV functions for {cve}: {e}")
                 finding["reachability"] = "UNKNOWN"
-                finding["reachability_reason"] = f"Failed to fetch vulnerability patch data: {e}"
+                finding["reachability_reason"] = f"patch data unavailable ({e})"
                 continue
 
         if not target_nodes:
