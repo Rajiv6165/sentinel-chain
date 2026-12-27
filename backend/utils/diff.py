@@ -25,6 +25,15 @@ def get_finding_fingerprint(finding: dict) -> str:
         return f"cve:{pkg}:{finding['cve_id']}".lower()
 
     if pkg:
+        cves = finding.get("cves")
+        if isinstance(cves, list) and len(cves) > 0:
+            cve_ids = sorted(
+                str(c.get("cve_id") or c.get("id") or "").lower()
+                for c in cves
+                if isinstance(c, dict) and (c.get("cve_id") or c.get("id"))
+            )
+            if cve_ids:
+                return f"pkg:{pkg}:cves:{','.join(cve_ids)}".lower()
         return f"pkg:{pkg}".lower()
 
     if finding.get("id"):

@@ -2,7 +2,12 @@ import networkx as nx
 import os
 from .callgraph.javascript import JavascriptCallGraphBuilder
 from .callgraph.python import PythonCallGraphBuilder
-from .vulnerability import get_vulnerable_functions, PatchDataUnavailableError
+from .vulnerability import (
+    get_vulnerable_functions,
+    get_vulnerable_functions_from_commits,
+    lookup_cached_advisory_functions,
+    PatchDataUnavailableError,
+)
 
 
 def detect_languages(project_dir: str) -> list[str]:
@@ -108,28 +113,81 @@ async def analyze_reachability(project_dir: str, findings: list[dict]) -> list[d
         pkg = finding.get("package_name")
         cve = finding.get("cve_id")
 
-        target_nodes = []
-        for node in graph.nodes():
-            if node.startswith(f"{pkg}.") or node == pkg:
-                target_nodes.append(node)
+        if finding.get("from_osv"):
+            if finding.get("version_approximate"):
+                finding["reachability"] = "UNKNOWN"
+                finding["reachability_reason"] = "version approximate"
+                continue
 
-        # If no target nodes found by package name, try advisory cache / OSV if CVE is present
-        if not target_nodes and cve:
+            if finding.get("advisory_error"):
+                finding["reachability"] = "UNKNOWN"
+                finding["reachability_reason"] = str(finding["advisory_error"])
+                continue
+
+            patch_commits = finding.get("patch_commits") or []
+            if not patch_commits:
+                finding["reachability"] = "UNKNOWN"
+                finding["reachability_reason"] = "no fix commit in advisory"
+                continue
+
             try:
-                vuln_funcs = await get_vulnerable_functions(pkg, cve)
-                for func in vuln_funcs:
-                    node_name = f"{pkg}.{func}"
-                    if node_name in graph.nodes():
-                        target_nodes.append(node_name)
+                vuln_funcs = await get_vulnerable_functions_from_commits(patch_commits)
+                if pkg and cve:
+                    curated = lookup_cached_advisory_functions(pkg, cve)
+                    if curated:
+                        vuln_funcs = list(dict.fromkeys([*vuln_funcs, *curated]))
             except PatchDataUnavailableError as e:
                 finding["reachability"] = "UNKNOWN"
                 finding["reachability_reason"] = str(e)
                 continue
             except Exception as e:
-                print(f"Failed to get OSV functions for {cve}: {e}")
                 finding["reachability"] = "UNKNOWN"
                 finding["reachability_reason"] = f"patch data unavailable ({e})"
                 continue
+
+            target_nodes = []
+            if vuln_funcs:
+                for node in graph.nodes():
+                    if any(
+                        node == f"{pkg}.{fn}" or (node.startswith(f"{pkg}.") and node.split(".")[-1] == fn)
+                        for fn in vuln_funcs
+                    ):
+                        target_nodes.append(node)
+                if not target_nodes:
+                    func_preview = ", ".join(vuln_funcs[:5])
+                    finding["reachability"] = "UNKNOWN"
+                    finding["reachability_reason"] = (
+                        f"No direct static calls found to patched function(s) ({func_preview}); "
+                        "may be invoked internally or via dynamic dispatch."
+                    )
+                    continue
+            else:
+                for node in graph.nodes():
+                    if node.startswith(f"{pkg}.") or node == pkg:
+                        target_nodes.append(node)
+        else:
+            target_nodes = []
+            for node in graph.nodes():
+                if node.startswith(f"{pkg}.") or node == pkg:
+                    target_nodes.append(node)
+
+            # If no target nodes found by package name, try advisory cache / OSV if CVE is present
+            if not target_nodes and cve:
+                try:
+                    vuln_funcs = await get_vulnerable_functions(pkg, cve)
+                    for func in vuln_funcs:
+                        node_name = f"{pkg}.{func}"
+                        if node_name in graph.nodes():
+                            target_nodes.append(node_name)
+                except PatchDataUnavailableError as e:
+                    finding["reachability"] = "UNKNOWN"
+                    finding["reachability_reason"] = str(e)
+                    continue
+                except Exception as e:
+                    print(f"Failed to get OSV functions for {cve}: {e}")
+                    finding["reachability"] = "UNKNOWN"
+                    finding["reachability_reason"] = f"patch data unavailable ({e})"
+                    continue
 
         if not target_nodes:
             # Package might just be imported but not called, or called dynamically

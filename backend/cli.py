@@ -8,15 +8,8 @@ import os
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
 
-from utils.parser import parse_dependencies, parse_dependencies_with_versions
+from utils.pipeline import run_security_scan_pipeline
 from utils.sbom.generator import generate_cyclonedx, generate_spdx, generate_cyclonedx_vex
-from utils.scoring import score_dependencies
-from utils.reachability import analyze_reachability
-from utils.sandbox import run_sandbox_install
-from utils.behavior_scoring import analyze_behavior
-from utils.aggregator import aggregate_risk_scores
-from utils.llm_narrative import generate_narrative
-from utils.epss import get_epss_score
 from utils.markdown_formatter import format_markdown_summary
 from utils.signing import sign_file, verify_file, generate_attestation
 from utils.diff import diff_scans
@@ -68,14 +61,6 @@ async def run_cli():
         print(f"Error: No package.json or requirements.txt found in {repo_path}")
         sys.exit(1)
         
-    ecosystem = "npm" if "package.json" in manifest_path else "pypi"
-    
-    with open(manifest_path, "r", encoding="utf-8") as f:
-        manifest_content = f.read()
-        
-    dependencies = parse_dependencies(os.path.basename(manifest_path), manifest_content)
-    deps_with_versions = parse_dependencies_with_versions(os.path.basename(manifest_path), manifest_content)
-    
     # Load Top Packages
     top_packages = []
     top_packages_path = os.path.join(os.path.dirname(__file__), "data", "top_packages.json")
@@ -83,90 +68,16 @@ async def run_cli():
         with open(top_packages_path, "r", encoding="utf-8") as f:
             data = json.load(f)
             top_packages = data["packages"] if isinstance(data, dict) and "packages" in data else data
-            
-    # Phase 1: Typosquat
-    phase1_findings = score_dependencies(dependencies, top_packages, ecosystem=ecosystem)
-    
-    # Phase 2: Reachability
-    if phase1_findings:
-        phase2_findings = await analyze_reachability(repo_path, phase1_findings)
-    else:
-        phase2_findings = []
-        
-    # Phase 3 & Aggregation
-    aggregated_results = []
-    anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
-    
-    for f in phase2_findings:
-        pkg_name = f.get("package_name")
-        
-        # EPSS
-        epss_score = await get_epss_score(f.get("cve_id", ""))
-        f["epss_score"] = epss_score
-        
-        # Sandbox (Conditional)
-        sandbox_finding = {}
-        if args.enable_sandbox:
-            try:
-                sandbox_raw = await run_sandbox_install(ecosystem, pkg_name, "latest")
-                sandbox_finding = analyze_behavior(sandbox_raw)
-            except Exception as se:
-                print(f"Sandbox scan failed for {pkg_name}: {se}")
-                sandbox_finding = {"score": 0, "risk_level": "low", "evidence": []}
-        
-        unified = aggregate_risk_scores(pkg_name, f, [f], sandbox_finding)
-        
-        # Narratives
-        if anthropic_key:
-            if unified.get("typosquat"):
-                unified["typosquat"]["narrative"] = await generate_narrative(pkg_name, "typosquat", unified["typosquat"])
-            if unified.get("cves"):
-                for c in unified["cves"]:
-                    c["narrative"] = await generate_narrative(pkg_name, "reachability", c)
-            if unified.get("sandbox"):
-                unified["sandbox"]["narrative"] = await generate_narrative(pkg_name, "sandbox", unified["sandbox"])
-                
-        aggregated_results.append(unified)
-        
-    # Phase 9: License Compliance
-    from utils.license import load_policy, normalize_license, categorize_license, evaluate_compliance
-    from utils.license.fetcher import get_package_license
-    
-    policy = load_policy(repo_path)
-    finding_map = {f["package_name"]: f for f in aggregated_results}
-    
-    for pkg_name, version in deps_with_versions.items():
-        if pkg_name not in finding_map:
-            finding_map[pkg_name] = {
-                "package_name": pkg_name, 
-                "risk_level": "low", 
-                "overall_risk": "LOW",
-                "typosquat": None,
-                "cves": [],
-                "sandbox": None
-            }
-            
-        raw_lic = await get_package_license(ecosystem, pkg_name, version)
-        spdx_id = normalize_license(raw_lic)
-        cat = categorize_license(spdx_id)
-        compliance = evaluate_compliance(spdx_id, cat, policy)
-        
-        finding_map[pkg_name]["license"] = {
-            "raw": raw_lic,
-            "spdx_id": spdx_id,
-            "category": cat,
-            "status": compliance["status"],
-            "reason": compliance["reason"]
-        }
-        
-        if compliance["status"] == "fail":
-            finding_map[pkg_name]["overall_risk"] = "CRITICAL"
-            finding_map[pkg_name]["risk_level"] = "critical"
-        elif compliance["status"] == "warn" and finding_map[pkg_name]["overall_risk"] == "LOW":
-            finding_map[pkg_name]["overall_risk"] = "MEDIUM"
-            finding_map[pkg_name]["risk_level"] = "medium"
-            
-    aggregated_results = list(finding_map.values())
+
+    anthropic_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
+    aggregated_results, deps_with_versions, ecosystem, _ = await run_security_scan_pipeline(
+        project_dir=repo_path,
+        manifest_path=manifest_path,
+        top_packages=top_packages,
+        enable_sandbox=args.enable_sandbox,
+        generate_narratives=anthropic_key,
+    )
+    dependencies = list(deps_with_versions.keys())
         
     # Phase 10: Persistent History & Trend Diff
     diff_info = None

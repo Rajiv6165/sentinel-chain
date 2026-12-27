@@ -575,12 +575,23 @@ def generate_guide_answer(question: str, job_id: Optional[str], page: str) -> st
                         if cves:
                             for c in cves:
                                 c_id = c.get("cve_id") or c.get("id")
-                                r_status = c.get("reachability")
-                                lines.append(f"• [AST Reachability Engine]: `{c_id}` verdict is `{r_status}`.")
+                                r_status = c.get("reachability") or "UNKNOWN"
+                                meta_parts = []
+                                if c.get("severity"):
+                                    meta_parts.append(f"severity: {c['severity']}")
+                                if c.get("fixed_version"):
+                                    meta_parts.append(f"fixed in: {c['fixed_version']}")
+                                meta_str = f" ({', '.join(meta_parts)})" if meta_parts else ""
+                                lines.append(f"• [AST Reachability Engine]: `{c_id}`{meta_str} verdict is `{r_status}`.")
+                                if c.get("reachability_reason"):
+                                    lines.append(f"  Reason: {c['reachability_reason']}")
                                 if c.get("call_chain"):
                                     lines.append(f"  Call path: `{' -> '.join(str(s) for s in c['call_chain'][:5])}`")
+                        elif p.get("reachability_status") in ("SKIPPED_NO_VERSION", "UNAVAILABLE", "OFFLINE"):
+                            lines.append(f"• [AST Reachability Engine]: `{p.get('reachability_note') or p.get('reachability_status')}`.")
                         else:
-                            lines.append(f"• [AST Reachability Engine]: No known CVEs found for `{pkg_name}`.")
+                            ver_note = " (version approximate)" if p.get("version_approximate") else ""
+                            lines.append(f"• [AST Reachability Engine]: No known CVEs found for `{pkg_name}`{ver_note}.")
 
                         if p.get("typosquat"):
                             t = p["typosquat"]

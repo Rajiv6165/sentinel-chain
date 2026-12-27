@@ -38,13 +38,14 @@ def aggregate_risk_scores(package_name: str, typosquat_finding: dict, cve_reacha
     if cve_reachability_findings:
         for cve in cve_reachability_findings:
             reachability = cve.get("reachability", "UNKNOWN").upper()
-            epss_score = cve.get("epss_score", 0.0)
+            epss_score = cve.get("epss_score", 0.0) or 0.0
+            advisory_sev = str(cve.get("severity") or "").upper()
 
             # Safety policy (Phase 12): never downgrade priority on UNKNOWN
             if reachability in ("REACHABLE", "UNKNOWN"):
-                if epss_score > 0.5:
+                if epss_score > 0.5 or advisory_sev == "CRITICAL":
                     update_risk("CRITICAL")
-                elif epss_score > 0.2:
+                elif epss_score > 0.2 or advisory_sev == "HIGH":
                     update_risk("HIGH")
                 else:
                     update_risk("MEDIUM")
@@ -66,9 +67,12 @@ def aggregate_risk_scores(package_name: str, typosquat_finding: dict, cve_reacha
         elif sb_score > 0:
             update_risk("LOW")
 
+    score_map = {"SAFE": 0, "LOW": 25, "MEDIUM": 50, "HIGH": 75, "CRITICAL": 95}
     return {
         "package_name": package_name,
         "overall_risk": highest_risk,
+        "risk_level": highest_risk.lower(),
+        "risk_score": score_map.get(highest_risk, 0),
         "typosquat": typosquat_finding,
         "cves": cve_reachability_findings,
         "sandbox": sandbox_finding

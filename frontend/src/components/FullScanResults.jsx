@@ -897,6 +897,16 @@ export default function FullScanResults({ result = [], jobId, projectName, onExp
                                 {pkg.typosquat.narrative}
                               </div>
                             )}
+                            {pkg.typosquat.reachability === 'REACHABLE' && pkg.typosquat.call_chain && pkg.typosquat.call_chain.length > 0 && (
+                              <div className="mt-3">
+                                <CallChainDiagram
+                                  callChain={pkg.typosquat.call_chain}
+                                  packageName={pkg.package_name}
+                                  entrypoint={pkg.typosquat.call_chain[0]}
+                                  vulnerableFunction={pkg.typosquat.call_chain[pkg.typosquat.call_chain.length - 1]}
+                                />
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <div className="bg-[#070B14] p-3 rounded-xl border border-[rgba(148,170,210,0.12)] flex items-center justify-between text-xs font-mono">
@@ -923,15 +933,34 @@ export default function FullScanResults({ result = [], jobId, projectName, onExp
                                 className="p-3 bg-[#0B1220] rounded-lg border border-[rgba(148,170,210,0.1)] space-y-2"
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-mono text-xs font-semibold text-[#EAF0FA]">
-                                    {cve.cve_id || cve.id}
-                                  </span>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-mono text-xs font-semibold text-[#EAF0FA]">
+                                      {cve.cve_id || cve.id}
+                                    </span>
+                                    {cve.osv_id && cve.osv_id !== (cve.cve_id || cve.id) && (
+                                      <span className="font-mono text-[10px] text-[#9AA7BD]">
+                                        ({cve.osv_id})
+                                      </span>
+                                    )}
+                                    {cve.severity && (
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase bg-[rgba(148,170,210,0.12)] text-[#EAF0FA] border border-[rgba(148,170,210,0.2)]">
+                                        {cve.severity}
+                                      </span>
+                                    )}
+                                    {cve.fixed_version && (
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#7AA2FF]/10 text-[#7AA2FF] border border-[#7AA2FF]/25">
+                                        Fix: {cve.fixed_version}
+                                      </span>
+                                    )}
+                                  </div>
                                   <div className="flex items-center gap-2">
                                     <span
                                       className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase ${
                                         cve.reachability === 'REACHABLE'
                                           ? 'bg-[#FF5A5F]/15 text-[#FF5A5F] border border-[#FF5A5F]/30'
-                                          : 'bg-[#4FE3C1]/15 text-[#4FE3C1] border border-[#4FE3C1]/30'
+                                          : cve.reachability === 'UNREACHABLE'
+                                          ? 'bg-[#4FE3C1]/15 text-[#4FE3C1] border border-[#4FE3C1]/30'
+                                          : 'bg-[#FFB547]/15 text-[#FFB547] border border-[#FFB547]/30'
                                       }`}
                                     >
                                       {cve.reachability}
@@ -943,6 +972,12 @@ export default function FullScanResults({ result = [], jobId, projectName, onExp
                                     )}
                                   </div>
                                 </div>
+
+                                {cve.reachability_reason && (
+                                  <p className="text-xs text-[#9AA7BD] font-mono">
+                                    {cve.reachability_reason}
+                                  </p>
+                                )}
 
                                 {/* Call Chain Diagram if reachable and chain exists */}
                                 {cve.reachability === 'REACHABLE' &&
@@ -967,13 +1002,33 @@ export default function FullScanResults({ result = [], jobId, projectName, onExp
                             ))}
                           </div>
                         ) : (
-                          <div className="bg-[#070B14] p-3 rounded-xl border border-[rgba(148,170,210,0.12)] flex items-center justify-between text-xs font-mono">
+                          <div className="bg-[#070B14] p-3 rounded-xl border border-[rgba(148,170,210,0.12)] flex items-center justify-between gap-2 text-xs font-mono">
                             <div className="flex items-center gap-2">
-                              <span className="w-1.5 h-1.5 rounded-full bg-[#4FE3C1]" />
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  pkg.reachability_status === 'SKIPPED_NO_VERSION' ||
+                                  pkg.reachability_status === 'UNAVAILABLE' ||
+                                  pkg.reachability_status === 'OFFLINE'
+                                    ? 'bg-[#FFB547]'
+                                    : 'bg-[#4FE3C1]'
+                                }`}
+                              />
                               <span className="text-[#9AA7BD] font-semibold uppercase tracking-wider">Reachability:</span>
-                              <span className="text-[#EAF0FA]">no known CVEs found for {pkg.package_name} {pkg.version ? `v${pkg.version}` : ''}</span>
+                              <span className="text-[#EAF0FA]">
+                                {pkg.reachability_status === 'SKIPPED_NO_VERSION' ||
+                                pkg.reachability_status === 'UNAVAILABLE' ||
+                                pkg.reachability_status === 'OFFLINE'
+                                  ? pkg.reachability_note || 'Advisory lookup unavailable'
+                                  : `no known CVEs found for ${pkg.package_name}${pkg.version ? ` v${pkg.version}` : ''}${pkg.version_approximate ? ' (version approximate)' : ''}`}
+                              </span>
                             </div>
-                            <span className="text-[10px] text-[#7A89A3] uppercase">NO PATH</span>
+                            <span className="text-[10px] text-[#7A89A3] uppercase shrink-0">
+                              {pkg.reachability_status === 'SKIPPED_NO_VERSION'
+                                ? 'SKIPPED'
+                                : pkg.reachability_status === 'UNAVAILABLE' || pkg.reachability_status === 'OFFLINE'
+                                ? 'UNKNOWN'
+                                : 'NOT FLAGGED'}
+                            </span>
                           </div>
                         )}
 

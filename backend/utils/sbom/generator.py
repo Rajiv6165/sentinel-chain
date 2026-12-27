@@ -24,17 +24,18 @@ def generate_cyclonedx(ecosystem: str, deps: dict[str, str], findings: list[dict
         if finding:
             properties.append({"name": "sentinel-chain:overall_risk", "value": finding.get("overall_risk", "UNKNOWN")})
             
-            # Reachability
+            # Reachability (priority: REACHABLE > UNKNOWN > UNREACHABLE)
             if finding.get("cves"):
-                # Use the highest reachability
-                reachability = "UNKNOWN"
-                for c in finding.get("cves", []):
-                    if c.get("reachability") == "REACHABLE":
-                        reachability = "REACHABLE"
-                        break
-                    elif c.get("reachability") == "UNREACHABLE":
-                        reachability = "UNREACHABLE"
+                states = {str(c.get("reachability") or "UNKNOWN").upper() for c in finding.get("cves", [])}
+                if "REACHABLE" in states:
+                    reachability = "REACHABLE"
+                elif "UNKNOWN" in states:
+                    reachability = "UNKNOWN"
+                else:
+                    reachability = "UNREACHABLE"
                 properties.append({"name": "sentinel-chain:reachability", "value": reachability})
+            elif finding.get("reachability_status"):
+                properties.append({"name": "sentinel-chain:reachability_status", "value": str(finding["reachability_status"])})
                 
             # Typosquat
             if finding.get("typosquat"):
@@ -159,20 +160,26 @@ def generate_cyclonedx_vex(ecosystem: str, deps: dict[str, str], findings: list[
         bom_ref = _get_purl(ecosystem, pkg_name, version)
         
         for c in f.get("cves", []):
-            cve_id = c.get("cve_id")
+            cve_id = c.get("cve_id") or c.get("id")
             if not cve_id:
                 continue
-                
-            reachability = c.get("reachability", "UNKNOWN")
-            
-            state = "unknown"
+
+            reachability = str(c.get("reachability") or "UNKNOWN").upper()
+
+            state = "in_triage"
             justification = None
             if reachability == "REACHABLE":
                 state = "exploitable"
             elif reachability == "UNREACHABLE":
                 state = "not_affected"
                 justification = "code_not_reachable"
-                
+
+            analysis = {"state": state}
+            if justification:
+                analysis["justification"] = justification
+            if c.get("reachability_reason"):
+                analysis["detail"] = str(c["reachability_reason"])
+
             vuln = {
                 "id": cve_id,
                 "affects": [
@@ -180,13 +187,15 @@ def generate_cyclonedx_vex(ecosystem: str, deps: dict[str, str], findings: list[
                         "ref": bom_ref
                     }
                 ],
-                "analysis": {
-                    "state": state
-                }
+                "analysis": analysis,
             }
-            if justification:
-                vuln["analysis"]["justification"] = justification
-                
+            if c.get("severity"):
+                sev_norm = str(c["severity"]).lower()
+                if sev_norm == "moderate":
+                    sev_norm = "medium"
+                if sev_norm in ("critical", "high", "medium", "low", "info", "none"):
+                    vuln["ratings"] = [{"severity": sev_norm}]
+
             vulnerabilities.append(vuln)
             
     vex = {

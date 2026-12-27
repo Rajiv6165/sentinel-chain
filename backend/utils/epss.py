@@ -1,3 +1,4 @@
+import os
 import httpx
 
 # In-memory cache to prevent redundant API calls
@@ -7,9 +8,12 @@ async def get_epss_score(cve_id: str) -> float:
     """
     Fetches the EPSS (Exploit Prediction Scoring System) score for a given CVE from the FIRST.org API.
     Returns a float representing the probability of exploitation (0.0 to 1.0).
-    Returns 0.0 if the CVE is not found or the request fails.
+    Returns 0.0 if the CVE is not found, not a CVE-* identifier, offline, or the request fails.
     """
-    if not cve_id:
+    if not cve_id or not str(cve_id).upper().startswith("CVE-"):
+        return 0.0
+
+    if os.environ.get("SENTINEL_OFFLINE") == "1":
         return 0.0
 
     if cve_id in _epss_cache:

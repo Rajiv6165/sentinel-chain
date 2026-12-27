@@ -15,17 +15,11 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from utils.parser import parse_dependencies, parse_dependencies_with_versions
+from utils.pipeline import run_security_scan_pipeline
 from utils.scoring import score_dependencies
 from utils.reachability import analyze_reachability
-from utils.sandbox import run_sandbox_install
-from utils.behavior_scoring import analyze_behavior
-from utils.aggregator import aggregate_risk_scores
-from utils.llm_narrative import generate_narrative
-from utils.epss import get_epss_score
 from utils.sbom.generator import generate_cyclonedx, generate_spdx, generate_cyclonedx_vex
 from utils.signing import generate_attestation, sign_data
-from utils.license import load_policy, normalize_license, categorize_license, evaluate_compliance
-from utils.license.fetcher import get_package_license
 from utils.diff import diff_scans
 from utils.safe_zip import (
     save_upload_with_size_limit,
@@ -369,112 +363,23 @@ async def get_sandbox_scan_status(job_id: str):
 # ==========================
 async def _execute_full_scan_pipeline(job_id: str, temp_dir: str, manifest_path: str):
     extract_dir = os.path.join(temp_dir, "extracted")
-    ecosystem = "npm" if "package.json" in manifest_path else "pypi"
 
-    with open(manifest_path, "r", encoding="utf-8") as f:
-        manifest_content = f.read()
+    def _on_parsed(deps_with_versions: dict, eco: str):
+        job_store.update_full_scan_job_running(job_id, deps_with_versions, eco)
 
-    dependencies = parse_dependencies(os.path.basename(manifest_path), manifest_content)
-    deps_with_versions = parse_dependencies_with_versions(os.path.basename(manifest_path), manifest_content)
+    def _log(msg: str, stage: str):
+        job_store.append_full_scan_log(job_id, msg, stage)
 
-    job_store.update_full_scan_job_running(job_id, deps_with_versions, ecosystem)
-    job_store.append_full_scan_log(job_id, f"Pipeline dispatched. Manifest parsed: {len(deps_with_versions)} dependencies discovered ({ecosystem}).", "PARSING")
+    final_results, deps_with_versions, ecosystem, _ = await run_security_scan_pipeline(
+        project_dir=extract_dir,
+        manifest_path=manifest_path,
+        top_packages=TOP_PACKAGES,
+        enable_sandbox=ENABLE_SANDBOX,
+        generate_narratives=True,
+        log_fn=_log,
+        on_parsed=_on_parsed,
+    )
 
-    # 1. Typosquat (Phase 1)
-    job_store.append_full_scan_log(job_id, f"Engine [TYPOSQUAT]: Computing edit-distance & registry heuristics across {len(dependencies)} packages...", "TYPOSQUAT")
-    phase1_findings = score_dependencies(dependencies, TOP_PACKAGES)
-    job_store.append_full_scan_log(job_id, f"Engine [TYPOSQUAT]: Phase complete. Flagged {len(phase1_findings)} candidate packages for deep analysis.", "TYPOSQUAT")
-
-    # 2. Reachability & EPSS (Phase 2)
-    job_store.append_full_scan_log(job_id, f"Engine [REACHABILITY]: Building AST call-graphs across repository entry points...", "REACHABILITY")
-    if phase1_findings:
-        phase2_findings = await analyze_reachability(extract_dir, phase1_findings)
-    else:
-        phase2_findings = []
-    job_store.append_full_scan_log(job_id, f"Engine [REACHABILITY]: Call graph verification complete ({len(phase2_findings)} paths analyzed).", "REACHABILITY")
-
-    # 3. Sandbox (Phase 3)
-    if ENABLE_SANDBOX:
-        job_store.append_full_scan_log(job_id, "Engine [SANDBOX]: Executing containerized install telemetry...", "SANDBOX")
-    else:
-        job_store.append_full_scan_log(job_id, "Engine [SANDBOX]: Behavioral sandbox disabled in public demo deployment (bypassed).", "SANDBOX")
-
-    aggregated_results = []
-    for f in phase2_findings:
-        pkg_name = f.get("package_name")
-
-        # Fetch EPSS
-        epss_score = await get_epss_score(f.get("cve_id", ""))
-        f["epss_score"] = epss_score
-
-        # Run Sandbox (or skip safely if disabled)
-        if ENABLE_SANDBOX:
-            try:
-                sandbox_raw = await run_sandbox_install(ecosystem, pkg_name, "latest")
-                sandbox_finding = analyze_behavior(sandbox_raw)
-            except Exception as se:
-                print(f"Sandbox scan failed for {pkg_name}: {se}")
-                sandbox_finding = {"score": 0, "risk_level": "low", "evidence": []}
-        else:
-            sandbox_finding = {
-                "score": 0,
-                "risk_level": "low",
-                "evidence": [],
-                "disabled": True,
-                "message": "Sandbox engine is disabled in this public demo deployment."
-            }
-
-        # Aggregate unified score
-        unified = aggregate_risk_scores(pkg_name, f, [f], sandbox_finding)
-
-        # Generate Narratives (with daily cap & graceful fallback)
-        if unified.get("typosquat"):
-            unified["typosquat"]["narrative"] = await generate_narrative(pkg_name, "typosquat", unified["typosquat"])
-        if unified.get("cves"):
-            for c in unified["cves"]:
-                c["narrative"] = await generate_narrative(pkg_name, "reachability", c)
-        if unified.get("sandbox") and not unified["sandbox"].get("disabled"):
-            unified["sandbox"]["narrative"] = await generate_narrative(pkg_name, "sandbox", unified["sandbox"])
-
-        aggregated_results.append(unified)
-
-    # 4. License Compliance (Phase 9)
-    job_store.append_full_scan_log(job_id, f"Engine [LICENSE]: Evaluating SPDX identifiers and copyleft policy for {len(deps_with_versions)} packages...", "LICENSE")
-    policy = load_policy(extract_dir)
-    finding_map = {f["package_name"]: f for f in aggregated_results}
-
-    for pkg_name, version in deps_with_versions.items():
-        if pkg_name not in finding_map:
-            finding_map[pkg_name] = {
-                "package_name": pkg_name,
-                "risk_level": "low",
-                "overall_risk": "LOW",
-                "typosquat": None,
-                "cves": [],
-                "sandbox": None
-            }
-
-        raw_lic = await get_package_license(ecosystem, pkg_name, version)
-        spdx_id = normalize_license(raw_lic)
-        cat = categorize_license(spdx_id)
-        compliance = evaluate_compliance(spdx_id, cat, policy)
-
-        finding_map[pkg_name]["license"] = {
-            "raw": raw_lic,
-            "spdx_id": spdx_id,
-            "category": cat,
-            "status": compliance["status"],
-            "reason": compliance["reason"]
-        }
-
-        if compliance["status"] == "fail":
-            finding_map[pkg_name]["overall_risk"] = "CRITICAL"
-            finding_map[pkg_name]["risk_level"] = "critical"
-        elif compliance["status"] == "warn" and finding_map[pkg_name]["overall_risk"] == "LOW":
-            finding_map[pkg_name]["overall_risk"] = "MEDIUM"
-            finding_map[pkg_name]["risk_level"] = "medium"
-
-    final_results = list(finding_map.values())
     job_store.append_full_scan_log(job_id, "Engine [SBOM+VEX]: Generating CycloneDX & SPDX manifests...", "SBOM")
     job_store.complete_full_scan_job(job_id, final_results, deps_with_versions, ecosystem)
     job_store.append_full_scan_log(job_id, f"Scan complete. Multi-engine audit report compiled for {len(final_results)} packages.", "COMPLETED")

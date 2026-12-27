@@ -88,12 +88,19 @@ def format_markdown_summary(results: list, scanned_count: int, diff_info: dict =
         # Gather reachability
         reachable_cves = [cve for cve in r.get("cves", []) if cve.get("reachability") == "REACHABLE"]
         unknown_cves = [cve for cve in r.get("cves", []) if cve.get("reachability") == "UNKNOWN"]
+        unreachable_cves = [cve for cve in r.get("cves", []) if cve.get("reachability") == "UNREACHABLE"]
         if reachable_cves:
-            reachability_str = f"Yes ({len(reachable_cves)})"
+            reachability_str = f"REACHABLE ({len(reachable_cves)})"
         elif unknown_cves:
-            reachability_str = f"Unknown ({len(unknown_cves)})"
+            reasons = {str(c.get("reachability_reason") or "").strip() for c in unknown_cves if c.get("reachability_reason")}
+            reason_hint = f" — {next(iter(reasons))}" if reasons else ""
+            reachability_str = f"UNKNOWN ({len(unknown_cves)}{reason_hint})"
+        elif unreachable_cves:
+            reachability_str = f"UNREACHABLE ({len(unreachable_cves)})"
+        elif r.get("reachability_status") in ("SKIPPED_NO_VERSION", "UNAVAILABLE", "OFFLINE"):
+            reachability_str = f"UNKNOWN ({r.get('reachability_note') or r.get('reachability_status')})"
         else:
-            reachability_str = "No"
+            reachability_str = "No CVEs found"
         
         md.append(f"| `{pkg_name}` | {risk_emoji} {risk} | {issue_str} | {reachability_str} |")
         
