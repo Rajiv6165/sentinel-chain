@@ -546,7 +546,11 @@ export default function SentinelAssistant({
                       handleSubmitText(input);
                     }
                   }}
-                  placeholder="Ask about findings, reachability, or licenses..."
+                  placeholder={
+                    activeMode === 'guide'
+                      ? 'Guide mode answers the suggested questions. Add an API key for free-form questions.'
+                      : 'Ask about findings, reachability, or licenses...'
+                  }
                   className="w-full rounded-xl bg-[#0B1220] border border-[rgba(148,170,210,0.22)] focus:border-[#FFB547] px-3.5 py-2.5 text-xs md:text-sm text-[#EAF0FA] placeholder-[#7A89A3] font-sans resize-none focus:outline-none focus:ring-1 focus:ring-[#FFB547]"
                 />
               </div>

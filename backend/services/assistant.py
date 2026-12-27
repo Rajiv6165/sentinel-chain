@@ -518,25 +518,93 @@ def execute_tool(name: str, args: Dict[str, Any], job_id: Optional[str]) -> str:
 # ==========================================
 def generate_guide_answer(question: str, job_id: Optional[str], page: str) -> str:
     """
-    Produces deterministic, grounded responses for suggested questions using
-    report fields and the static glossary with zero LLM calls.
+    Produces deterministic, grounded responses for suggested questions (and keyword-mapped
+    free-text queries) using report fields and the static glossary with zero LLM calls.
     """
     q_norm = (question or "").strip().lower()
     glossary = load_glossary()
 
-    # 1. "What does this tool do?"
-    if "what does this tool do" in q_norm or "how does it work" in q_norm:
+    def _has_kw(*patterns: str) -> bool:
+        return any(re.search(pat, q_norm) for pat in patterns)
+
+    # 0. "Who/what are you" -> one-line description
+    if re.search(r"\b(who|what)\s*(/\s*(who|what))?\s*(are|is)\s+you\b|\bwho\s+is\s+sentinel\b", q_norm):
         return (
-            "Sentinel-Chain is a supply chain security platform that analyzes dependencies across multiple engines:\n\n"
-            "• [Typosquat Engine]: Detects deceptive package names using edit-distance and registry heuristics.\n"
-            "• [AST Reachability Engine]: Statically traces whether known CVEs can be reached from application entry points.\n"
-            "• [License Engine]: Evaluates SPDX identifiers against policy rules for copyleft risks.\n"
-            "• [Provenance & SBOM]: Generates CycloneDX/SPDX manifests and optional Sigstore attestations.\n\n"
-            "Verify findings before changing dependencies."
+            "I am Sentinel Assistant, a read-only explainer that sees only your scan report "
+            "(never your source code) to clarify findings and supply-chain concepts."
         )
 
-    # 2. "What does UNKNOWN mean?"
-    if "unknown mean" in q_norm or "what is unknown" in q_norm:
+    # 1. Explicit package-specific inquiry ("Why is <pkg> REACHABLE?" / "Explain <pkg>")
+    match_why = re.search(r"why\s+is\s+([a-zA-Z0-9_\-\.\@\/]+)\s+reachable", q_norm)
+    match_explain = re.search(r"\bexplain\s+([a-zA-Z0-9_\-\.\@\/]+)", q_norm)
+
+    pkg_candidate = None
+    if match_why:
+        pkg_candidate = match_why.group(1).strip()
+    elif match_explain:
+        cand = match_explain.group(1).strip()
+        prose_stopwords = {
+            "this", "it", "the", "my", "report", "findings", "results", "summary",
+            "github", "ci", "action", "actions", "workflow", "pipeline", "cli",
+            "tool", "engines", "sentinel", "sentinel-chain", "security", "audit",
+            "overview", "unknown", "reachable", "unreachable", "typosquat", "sbom",
+            "vex", "spdx", "sigstore", "how", "what", "why", "everything"
+        }
+        if cand not in prose_stopwords:
+            pkg_candidate = cand
+
+    # Also check if any flagged package name in the current job is mentioned directly
+    if not pkg_candidate and job_id and is_valid_uuid4(job_id):
+        job = job_store.get_full_scan_job(job_id)
+        if job:
+            for p in job.get("result") or []:
+                pname = (p.get("package_name") or "").strip()
+                if pname and re.search(rf"(?<!\w){re.escape(pname.lower())}(?!\w)", q_norm):
+                    pkg_candidate = pname
+                    break
+
+    if pkg_candidate:
+        if job_id and is_valid_uuid4(job_id):
+            job = job_store.get_full_scan_job(job_id)
+            if job:
+                for p in job.get("result") or []:
+                    if (p.get("package_name") or "").lower() == pkg_candidate.lower():
+                        pkg_name = p.get("package_name")
+                        lines = [f"Audit Details for `{pkg_name}`:"]
+                        cves = p.get("cves") or []
+                        if cves:
+                            for c in cves:
+                                c_id = c.get("cve_id") or c.get("id")
+                                r_status = c.get("reachability")
+                                lines.append(f"• [AST Reachability Engine]: `{c_id}` verdict is `{r_status}`.")
+                                if c.get("call_chain"):
+                                    lines.append(f"  Call path: `{' -> '.join(str(s) for s in c['call_chain'][:5])}`")
+                        else:
+                            lines.append(f"• [AST Reachability Engine]: No known CVEs found for `{pkg_name}`.")
+
+                        if p.get("typosquat"):
+                            t = p["typosquat"]
+                            lines.append(
+                                f"• [Typosquat Engine]: Flagged as potential typosquat of `{t.get('suspected_target')}` "
+                                f"(edit distance: {t.get('distance_score')})."
+                            )
+                        else:
+                            lines.append("• [Typosquat Engine]: Checked against indexed packages, not flagged.")
+
+                        lic = p.get("license") or {}
+                        spdx = lic.get("spdx_id") or "Unknown"
+                        status = lic.get("status") or "pass"
+                        lines.append(f"• [License Engine]: `{spdx}` ({'permitted' if status == 'pass' else status}).")
+                        lines.append("• [Sandbox Engine]: Disabled in this demo deployment.")
+                        lines.append("\nNote: Static analysis cannot trace all dynamic constructs. Verify before changing dependencies.")
+                        return "\n".join(lines)
+
+        if _is_safe_arg(pkg_candidate) and pkg_candidate.upper() not in glossary:
+            typo_check = tool_check_package_name(pkg_candidate, "npm")
+            return f"[Typosquat Engine] Lookup for `{pkg_candidate}`:\n{typo_check}"
+
+    # 2. "What does UNKNOWN mean?" (keyword-mapped)
+    if _has_kw(r"\bunknown\b", r"\bdynamic\b", r"\beval\b"):
         return (
             "[AST Reachability Engine] UNKNOWN Verdict:\n\n"
             f"{glossary.get('UNKNOWN', '')}\n\n"
@@ -544,17 +612,15 @@ def generate_guide_answer(question: str, job_id: Optional[str], page: str) -> st
             "cannot be reliably resolved statically. Sentinel-Chain treats these paths as unverified rather than not affected."
         )
 
-    # 3. "How do I add it to CI?"
-    if "add it to ci" in q_norm or "ci/cd" in q_norm or "github action" in q_norm:
-        return (
-            "You can integrate Sentinel-Chain into your CI pipeline:\n\n"
-            "• GitHub Action: Add `uses: rajivthakker/sentinel-chain@v1` to a pull_request workflow with `fail-on-severity: 'critical'`.\n"
-            "• CLI Command: Run `python -m backend.cli --path . --output report.json --sign` in automated builds.\n\n"
-            "See the 'Integrate with Your CI/CD' section for copy-ready workflow YAML and CLI commands."
-        )
+    # 3. Direct glossary term inquiries (before broad tool/report keywords)
+    for term, defn in glossary.items():
+        if re.search(rf"\b{re.escape(term.lower())}\b", q_norm):
+            return f"[{term}] {defn}"
+    if _has_kw(r"\btyposquat", r"\btier\b", r"\btiers\b"):
+        return f"[TYPOSQUAT TIERS] {glossary.get('TYPOSQUAT TIERS', '')}"
 
-    # 4. "What should I fix first?"
-    if "fix first" in q_norm or "prioritize" in q_norm:
+    # 4. "What should I fix first?" (keyword-mapped)
+    if _has_kw(r"\bfix\b", r"\bpriorit", r"\bfirst\b", r"\burgent\b", r"\bremediat", r"\btriage\b", r"\bworst\b", r"\bcritical\b"):
         if not job_id:
             return (
                 "Prioritize supply chain findings in this order:\n"
@@ -599,8 +665,17 @@ def generate_guide_answer(question: str, job_id: Optional[str], page: str) -> st
         out.append("\nVerify findings before changing dependencies.")
         return "\n".join(out)
 
-    # 5. "Explain this report simply"
-    if "explain this report" in q_norm or "report simply" in q_norm or "summary" in q_norm:
+    # 5. "How do I add it to CI?" (keyword-mapped)
+    if _has_kw(r"\bci\b", r"\bci/cd\b", r"\bgithub\b", r"\baction\b", r"\bactions\b", r"\bworkflow\b", r"\bpipeline\b", r"\bcli\b", r"\bautomat", r"\bintegrat"):
+        return (
+            "You can integrate Sentinel-Chain into your CI pipeline:\n\n"
+            "• GitHub Action: Add `uses: rajivthakker/sentinel-chain@v1` to a pull_request workflow with `fail-on-severity: 'critical'`.\n"
+            "• CLI Command: Run `python -m backend.cli --path . --output report.json --sign` in automated builds.\n\n"
+            "See the 'Integrate with Your CI/CD' section for copy-ready workflow YAML and CLI commands."
+        )
+
+    # 6. "Explain this report simply" (keyword-mapped)
+    if _has_kw(r"\breport\b", r"\bsummary\b", r"\bsummarize\b", r"\boverview\b", r"\bsimply\b", r"\btldr\b", r"\bfindings\b", r"\baudit\b", r"\bresults\b"):
         if not job_id:
             return (
                 "The Sentinel-Chain audit report evaluates dependencies across typosquatting, AST call-path reachability, "
@@ -628,61 +703,16 @@ def generate_guide_answer(question: str, job_id: Optional[str], page: str) -> st
             "Dependencies without alerts were not flagged by these checks. Note that static AST analysis has limits with dynamic code paths; verify before changing dependencies."
         )
 
-    # 6. "Why is <package> REACHABLE?" or "Explain <package>"
-    match_why = re.search(r"why is\s+([a-zA-Z0-9_\-\.\@\/]+)\s+reachable", q_norm)
-    match_explain = re.search(r"explain\s+([a-zA-Z0-9_\-\.\@\/]+)", q_norm)
-
-    pkg_candidate = None
-    if match_why:
-        pkg_candidate = match_why.group(1).strip()
-    elif match_explain:
-        pkg_candidate = match_explain.group(1).strip()
-
-    if pkg_candidate:
-        if job_id:
-            job = job_store.get_full_scan_job(job_id)
-            if job:
-                for p in job.get("result") or []:
-                    if (p.get("package_name") or "").lower() == pkg_candidate.lower():
-                        pkg_name = p.get("package_name")
-                        lines = [f"Audit Details for `{pkg_name}`:"]
-                        cves = p.get("cves") or []
-                        if cves:
-                            for c in cves:
-                                c_id = c.get("cve_id") or c.get("id")
-                                r_status = c.get("reachability")
-                                lines.append(f"• [AST Reachability Engine]: `{c_id}` verdict is `{r_status}`.")
-                                if c.get("call_chain"):
-                                    lines.append(f"  Call path: `{' -> '.join(str(s) for s in c['call_chain'][:5])}`")
-                        else:
-                            lines.append(f"• [AST Reachability Engine]: No known CVEs found for `{pkg_name}`.")
-
-                        if p.get("typosquat"):
-                            t = p["typosquat"]
-                            lines.append(
-                                f"• [Typosquat Engine]: Flagged as potential typosquat of `{t.get('suspected_target')}` "
-                                f"(edit distance: {t.get('distance_score')})."
-                            )
-                        else:
-                            lines.append("• [Typosquat Engine]: Checked against indexed packages, not flagged.")
-
-                        lic = p.get("license") or {}
-                        spdx = lic.get("spdx_id") or "Unknown"
-                        status = lic.get("status") or "pass"
-                        lines.append(f"• [License Engine]: `{spdx}` ({'permitted' if status == 'pass' else status}).")
-                        lines.append("• [Sandbox Engine]: Disabled in this demo deployment.")
-                        lines.append("\nNote: Static analysis cannot trace all dynamic constructs. Verify before changing dependencies.")
-                        return "\n".join(lines)
-
-        # Fallback to live package check if not in a stored job (e.g. Live Checker or sample)
-        if _is_safe_arg(pkg_candidate) and pkg_candidate not in ("this", "it", "report", "findings"):
-            typo_check = tool_check_package_name(pkg_candidate, "npm")
-            return f"[Typosquat Engine] Lookup for `{pkg_candidate}`:\n{typo_check}"
-
-    # 7. Check for glossary term inquiry
-    for term, defn in glossary.items():
-        if term.lower() in q_norm:
-            return f"[{term}] {defn}"
+    # 7. "What does this tool do?" (keyword-mapped)
+    if _has_kw(r"\btool\b", r"\bhow does\b", r"\bwork\b", r"\bengines\b", r"\bfeatures\b", r"\bcapabilit", r"\bsentinel-chain\b", r"\bwhat is sentinel\b"):
+        return (
+            "Sentinel-Chain is a supply chain security platform that analyzes dependencies across multiple engines:\n\n"
+            "• [Typosquat Engine]: Detects deceptive package names using edit-distance and registry heuristics.\n"
+            "• [AST Reachability Engine]: Statically traces whether known CVEs can be reached from application entry points.\n"
+            "• [License Engine]: Evaluates SPDX identifiers against policy rules for copyleft risks.\n"
+            "• [Provenance & SBOM]: Generates CycloneDX/SPDX manifests and optional Sigstore attestations.\n\n"
+            "Verify findings before changing dependencies."
+        )
 
     # Generic Guide Mode Fallback
     return (

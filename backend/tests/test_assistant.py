@@ -205,6 +205,31 @@ def test_guide_mode_suggested_questions():
     assert "verify()" in ans6
 
 
+def test_guide_mode_keyword_mapping_and_identity():
+    # Identity question -> one-line description
+    for q in ["Who are you?", "What are you?", "who/what are you"]:
+        ans = generate_guide_answer(q, job_id=None, page="landing")
+        assert "\n" not in ans.strip()
+        assert "read-only" in ans.lower()
+        assert "scan report" in ans.lower()
+
+    # Free-text keyword mapping to suggested questions
+    ans_ci = generate_guide_answer("Can I run this in GitHub workflow?", job_id=None, page="landing")
+    assert "rajivthakker/sentinel-chain@v1" in ans_ci
+
+    ans_unknown = generate_guide_answer("Why do dynamic eval calls get flagged?", job_id=None, page="landing")
+    assert "UNKNOWN" in ans_unknown
+
+    ans_triage = generate_guide_answer("How should I remediate or prioritize alerts?", job_id=None, page="results")
+    assert "Prioritize supply chain findings" in ans_triage
+
+    ans_summary = generate_guide_answer("Give me a quick overview of the audit", job_id=None, page="results")
+    assert "audit report" in ans_summary.lower()
+
+    ans_tool = generate_guide_answer("Tell me about the engines", job_id=None, page="landing")
+    assert "[Typosquat Engine]" in ans_tool
+
+
 def test_guide_mode_glossary_term_lookup():
     assert "Rekor" in tool_explain_term("SIGSTORE")
     assert "CycloneDX" in tool_explain_term("SBOM")
