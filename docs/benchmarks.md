@@ -84,6 +84,8 @@ Total attacks missed at high-confidence default (distance <= 1): **11** out of 5
 
 ### Methodology & Phase 12 Fixes
 - **Dataset**: Exact same 20 hand-verified micro-projects across Python (10) and JavaScript (10). Unchanged from Phase 11.
+- **In-Sample Evaluation Caveat**: The cross-module import resolution, Express middleware, and Python lifecycle hook fixes were built against these same 20 samples, so this evaluation is **in-sample** rather than an out-of-sample generalization study.
+- **Offline Cache vs. Live Server Behavior**: This benchmark runs deterministically using the offline `advisory_cache.json` (`SENTINEL_OFFLINE=1`). A live server fetching OSV advisories and GitHub `.patch` diffs will encounter rate limits, timeouts, and missing patch commits more often — turning uncached/failed lookups into `UNKNOWN` (`patch data unavailable`). Expect higher `UNKNOWN` rates and fewer downgrades in the deployed demo than the 20.0% downgrade share shown here.
 - **Phase 12 Fixes Applied**:
   1. **Cross-module call resolution**: Resolves project-local imports across files in Python (`import` / `from-import`, relative imports, aliases, re-exports) and JavaScript (`require`, destructured `require`, ES `import`, aliases, `module.exports` / `export default`).
   2. **Express middleware**: Treats `app.use(...)` and `router.use(...)` handlers (inline, local, or imported) as entry points.
